@@ -1,0 +1,6 @@
+-dontwarn com.google.re2j.**
+-dontwarn org.jspecify.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-keep class com.haloapps.downloader.security.ScanWorker { *; }

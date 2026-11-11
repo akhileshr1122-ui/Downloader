@@ -1,0 +1,330 @@
+package com.haloapps.downloader.ui
+
+import android.app.Application
+import android.content.Context
+import android.webkit.WebSettings
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.haloapps.downloader.data.Category
+import com.haloapps.downloader.data.DownloadRow
+import com.haloapps.downloader.data.Downloader
+import com.haloapps.downloader.data.FileTypes
+import com.haloapps.downloader.data.HttpStatusException
+import com.haloapps.downloader.data.LinkItem
+import com.haloapps.downloader.data.PageScanner
+import com.haloapps.downloader.data.buildClient
+import com.haloapps.downloader.data.extractUrl
+import com.haloapps.downloader.data.hostOf
+import com.haloapps.downloader.data.normalizeUrl
+import com.haloapps.downloader.security.CleanedFile
+import com.haloapps.downloader.security.Protection
+import com.haloapps.downloader.security.QuarantinedFile
+import com.haloapps.downloader.security.ScanReport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+
+enum class Tab { FIND, DOWNLOADS }
+
+data class UiState(
+    val url: String = "",
+    val tab: Tab = Tab.FIND,
+    val showResults: Boolean = false,
+    val browserOpen: Boolean = false,
+    val browserUrl: String = "",
+    val scanning: Boolean = false,
+    val progress: String = "",
+    val error: String? = null,
+    val pageTitle: String = "",
+    val pageUrl: String = "",
+    val items: List<LinkItem> = emptyList(),
+    val selected: Set<String> = emptySet(),
+    val filter: Category? = null,
+    val query: String = "",
+    val followPages: Boolean = false,
+    val deepCheck: Boolean = false,
+    val autoScan: Boolean = true,
+    val virusTotalKey: String = "",
+    val recent: List<String> = emptyList(),
+    val message: String? = null,
+) {
+    fun visibleItems(): List<LinkItem> = items.filter { item ->
+        (if (filter == null) item.category != Category.PAGE else item.category == filter) &&
+            (query.isBlank() || item.fileName.contains(query, true) || item.label.contains(query, true) || item.url.contains(query, true))
+    }
+}
+
+data class DownloadsUi(
+    val rows: List<DownloadRow> = emptyList(),
+    val reports: Map<Long, ScanReport> = emptyMap(),
+    val scanning: Set<Long> = emptySet(),
+    val cleaned: List<CleanedFile> = emptyList(),
+    val quarantined: List<QuarantinedFile> = emptyList(),
+)
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("app", Context.MODE_PRIVATE)
+    val downloader = Downloader(app)
+    val protection = Protection(app)
+
+    val userAgent: String by lazy {
+        runCatching { WebSettings.getDefaultUserAgent(app) }.getOrNull()
+            ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36"
+    }
+    private val scanner by lazy { PageScanner(buildClient(userAgent)) }
+
+    private val _state = MutableStateFlow(
+        UiState(
+            recent = prefs.getString("recent", "").orEmpty().split('\n').filter { it.isNotBlank() },
+            followPages = prefs.getBoolean("follow", false),
+            deepCheck = prefs.getBoolean("deep", false),
+            autoScan = protection.store.autoScan,
+            virusTotalKey = protection.store.virusTotalKey,
+        )
+    )
+    val state = _state.asStateFlow()
+
+    private val _downloads = MutableStateFlow(DownloadsUi())
+    val downloads = _downloads.asStateFlow()
+
+    private var scanJob: Job? = null
+
+    // ---------- Input ----------
+
+    fun setUrl(url: String) = _state.update { it.copy(url = url, error = null) }
+    fun setTab(tab: Tab) = _state.update { it.copy(tab = tab) }
+    fun consumeMessage() = _state.update { it.copy(message = null) }
+    fun toast(text: String) = _state.update { it.copy(message = text) }
+
+    fun setFollowPages(v: Boolean) {
+        prefs.edit().putBoolean("follow", v).apply()
+        _state.update { it.copy(followPages = v) }
+    }
+
+    fun setDeepCheck(v: Boolean) {
+        prefs.edit().putBoolean("deep", v).apply()
+        _state.update { it.copy(deepCheck = v) }
+    }
+
+    fun setAutoScan(v: Boolean) {
+        protection.store.autoScan = v
+        _state.update { it.copy(autoScan = v) }
+    }
+
+    fun setVirusTotalKey(v: String) {
+        protection.store.virusTotalKey = v
+        _state.update { it.copy(virusTotalKey = v.trim()) }
+    }
+
+    fun clearRecent() {
+        prefs.edit().remove("recent").apply()
+        _state.update { it.copy(recent = emptyList()) }
+    }
+
+    fun handleShared(text: String?) {
+        if (text.isNullOrBlank()) return
+        _state.update { it.copy(tab = Tab.FIND, showResults = false, url = extractUrl(text)) }
+        scan()
+    }
+
+    // ---------- Scanning pages ----------
+
+    fun scan(input: String = _state.value.url) {
+        val url = normalizeUrl(input)
+        if (url == null) {
+            _state.update { it.copy(error = "That doesn't look like a web link.") }
+            return
+        }
+        scanJob?.cancel()
+        _state.update { it.copy(url = url, scanning = true, error = null, progress = "Loading page…") }
+        scanJob = viewModelScope.launch {
+            try {
+                val s = _state.value
+                val result = scanner.scan(url, s.followPages, s.deepCheck) { p -> _state.update { it.copy(progress = p) } }
+                addRecent(url)
+                showResults(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = friendly(e)
+                _state.update { it.copy(error = msg, message = if (it.showResults) msg else it.message) }
+            } finally {
+                _state.update { it.copy(scanning = false, progress = "") }
+            }
+        }
+    }
+
+    fun scanHtml(html: String, pageUrl: String, title: String, extra: List<String>) {
+        scanJob?.cancel()
+        _state.update { it.copy(scanning = true, progress = "Reading page…", error = null) }
+        scanJob = viewModelScope.launch {
+            try {
+                val s = _state.value
+                val result = scanner.scanHtml(html, pageUrl, title, extra, s.followPages, s.deepCheck) { p ->
+                    _state.update { it.copy(progress = p) }
+                }
+                showResults(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = friendly(e)) }
+            } finally {
+                _state.update { it.copy(scanning = false, progress = "") }
+            }
+        }
+    }
+
+    fun cancelScan() {
+        scanJob?.cancel()
+        _state.update { it.copy(scanning = false, progress = "") }
+    }
+
+    private fun showResults(r: PageScanner.Result) {
+        _state.update {
+            it.copy(
+                items = r.items,
+                pageTitle = r.title,
+                pageUrl = r.pageUrl,
+                selected = emptySet(),
+                filter = null,
+                query = "",
+                showResults = true,
+            )
+        }
+    }
+
+    private fun addRecent(url: String) {
+        val list = (listOf(url) + _state.value.recent.filter { it != url }).take(10)
+        prefs.edit().putString("recent", list.joinToString("\n")).apply()
+        _state.update { it.copy(recent = list) }
+    }
+
+    private fun friendly(e: Exception): String = when (e) {
+        is UnknownHostException -> "Couldn't reach that site. Check the link or your connection."
+        is SocketTimeoutException -> "The site took too long to respond."
+        is SSLException -> "Secure connection to the site failed."
+        is HttpStatusException -> when (e.code) {
+            401, 403 -> "The site blocked the request (${e.code}). Try “Open in browser” — it works for sites that need a login."
+            404 -> "That page doesn't exist (404)."
+            429 -> "The site is rate-limiting requests. Wait a minute and try again."
+            else -> "The site returned an error (${e.code})."
+        }
+        else -> e.message ?: "Something went wrong."
+    }
+
+    // ---------- Results ----------
+
+    fun closeResults() = _state.update { it.copy(showResults = false) }
+    fun setFilter(c: Category?) = _state.update { it.copy(filter = c) }
+    fun setQuery(q: String) = _state.update { it.copy(query = q) }
+
+    fun toggle(url: String) = _state.update {
+        it.copy(selected = if (url in it.selected) it.selected - url else it.selected + url)
+    }
+
+    fun selectAll(items: List<LinkItem>, select: Boolean) = _state.update { s ->
+        val urls = items.map { it.url }.toSet()
+        s.copy(selected = if (select) s.selected + urls else s.selected - urls)
+    }
+
+    fun downloadSelected() {
+        val s = _state.value
+        val chosen = s.items.filter { it.url in s.selected }
+        if (chosen.isEmpty()) return
+        viewModelScope.launch {
+            val n = withContext(Dispatchers.IO) { downloader.enqueue(chosen, folderFor(s.pageUrl), userAgent) }
+            _state.update {
+                it.copy(
+                    selected = emptySet(),
+                    message = if (n == chosen.size) "Downloading $n file${if (n == 1) "" else "s"} — see the Downloads tab"
+                    else "Started $n of ${chosen.size}. Some links couldn't be downloaded.",
+                )
+            }
+        }
+    }
+
+    private fun folderFor(pageUrl: String): String =
+        FileTypes.sanitize(hostOf(pageUrl).ifBlank { "Files" })
+
+    // ---------- In-app browser ----------
+
+    fun openBrowser(url: String = _state.value.url) {
+        val target = normalizeUrl(url) ?: "https://www.google.com"
+        _state.update { it.copy(browserOpen = true, browserUrl = target, showResults = false, error = null) }
+    }
+
+    fun closeBrowser() = _state.update { it.copy(browserOpen = false, showResults = false) }
+
+    /** A download link tapped inside the in-app browser. */
+    fun downloadFromBrowser(url: String, ua: String?, disposition: String?, mime: String?, length: Long, referer: String) {
+        if (!url.startsWith("http")) {
+            toast("This download is generated inside the page and can't be saved. Try “Find files” instead.")
+            return
+        }
+        val base = FileTypes.itemFor(url, "", referer, forceFile = true) ?: run {
+            toast("Couldn't download that link.")
+            return
+        }
+        var item = FileTypes.refine(base, mime, disposition, length)
+        if (item.category == Category.PAGE) item = item.copy(category = Category.OTHER)
+        viewModelScope.launch {
+            val n = withContext(Dispatchers.IO) { downloader.enqueue(listOf(item), folderFor(referer), ua ?: userAgent) }
+            toast(if (n == 1) "Downloading ${item.fileName}" else "Couldn't start that download.")
+        }
+    }
+
+    // ---------- Downloads + protection ----------
+
+    fun refreshDownloads() {
+        viewModelScope.launch {
+            val ui = withContext(Dispatchers.IO) {
+                val rows = downloader.query()
+                val store = protection.store
+                DownloadsUi(
+                    rows = rows,
+                    reports = rows.mapNotNull { r -> store.report(r.id)?.let { r.id to it } }.toMap(),
+                    scanning = rows.filter { store.isScanning(it.id) }.map { it.id }.toSet(),
+                    cleaned = store.cleaned(),
+                    quarantined = store.quarantined(),
+                )
+            }
+            _downloads.value = ui
+        }
+    }
+
+    fun scanNow(id: Long) {
+        protection.requestScan(id)
+        refreshDownloads()
+    }
+
+    fun cleanDownload(id: Long) = runAction { protection.clean(id) }
+    fun quarantineDownload(id: Long) = runAction { protection.quarantine(id) }
+    fun deleteDownload(id: Long) = runAction { protection.deleteDownload(id); "Deleted" }
+    fun forgetDownload(id: Long) = runAction { withContext(Dispatchers.IO) { downloader.forget(id); protection.store.forget(id) }; null }
+    fun clearFinished() = runAction { withContext(Dispatchers.IO) { downloader.clearFinished(downloader.query()) }; null }
+    fun restoreQuarantined(f: QuarantinedFile) = runAction { protection.restore(f) }
+    fun deleteQuarantined(f: QuarantinedFile) = runAction { withContext(Dispatchers.IO) { protection.deleteQuarantined(f) }; "Deleted permanently" }
+    fun deleteCleaned(f: CleanedFile) = runAction { withContext(Dispatchers.IO) { protection.deleteCleaned(f) }; "Deleted" }
+
+    private fun runAction(block: suspend () -> String?) {
+        viewModelScope.launch {
+            val msg = try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: "Something went wrong"
+            }
+            if (msg != null) toast(msg)
+            refreshDownloads()
+        }
+    }
+}
