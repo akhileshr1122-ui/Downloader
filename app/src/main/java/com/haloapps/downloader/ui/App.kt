@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import com.haloapps.downloader.security.Verdict
 fun DownloaderApp(vm: MainViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val device by vm.device.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(state.message) {
@@ -46,7 +48,7 @@ fun DownloaderApp(vm: MainViewModel) {
         if (state.browserOpen) {
             BrowserScreen(state, vm)
         } else {
-            BackHandler(enabled = state.tab == Tab.DOWNLOADS && !state.showResults) { vm.setTab(Tab.FIND) }
+            BackHandler(enabled = state.tab != Tab.FIND && !state.showResults) { vm.setTab(Tab.FIND) }
             val active = downloads.rows.count { it.isActive }
             val threats = downloads.reports.values.count { it.verdict != Verdict.CLEAN }
             Scaffold(
@@ -74,12 +76,24 @@ fun DownloaderApp(vm: MainViewModel) {
                             label = { Text("Downloads") },
                             colors = colors,
                         )
+                        NavigationBarItem(
+                            selected = state.tab == Tab.PROTECT,
+                            onClick = { vm.setTab(Tab.PROTECT) },
+                            icon = {
+                                BadgedBox(badge = {
+                                    if (device.threatCount > 0) Badge(containerColor = Red) { Text("${device.threatCount}") }
+                                }) { Icon(Icons.Rounded.Shield, null) }
+                            },
+                            label = { Text("Protect") },
+                            colors = colors,
+                        )
                     }
                 },
             ) { pad ->
                 when (state.tab) {
                     Tab.FIND -> HomeScreen(state, vm, Modifier.padding(pad))
                     Tab.DOWNLOADS -> DownloadsScreen(vm, Modifier.padding(pad))
+                    Tab.PROTECT -> ProtectScreen(vm, Modifier.padding(pad))
                 }
             }
         }

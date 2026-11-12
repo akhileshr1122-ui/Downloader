@@ -66,47 +66,106 @@ class Protection(context: Context) {
         }
     }
 
-    /** Applies the safe fix: writes a cleaned copy and deletes the infected original. */
+    /**
+     * Removes the harmful part of a download. The cleaned copy must pass [SafeCleaner]'s checks
+     * before anything changes; the untouched original is kept privately so it can be restored.
+     */
     suspend fun clean(downloadId: Long): String = withContext(Dispatchers.IO) {
         val report = store.report(downloadId) ?: return@withContext "Scan the file first"
         val name = report.fileName
-        val cleanedName = name.substringBeforeLast('.', name) + " (cleaned)" +
-            (FileTypes.extOf(name).takeIf { it.isNotEmpty() }?.let { ".$it" } ?: "")
-        val source = DownloadSource(app, downloadId, name)
-        val target = createDownloadFile(cleanedName) ?: return@withContext "Couldn't create the cleaned file"
-        val message = try {
-            when (report.fix) {
-                Fix.STRIP_PDF_SCRIPTS -> {
-                    val bytes = source.open().use { it.readBytes() }
-                    val n = PdfCleaner.clean(bytes)
-                    target.stream.use { it.write(bytes) }
-                    "Removed $n dangerous item${if (n == 1) "" else "s"} from the PDF"
-                }
-                Fix.REMOVE_ARCHIVE_ENTRIES -> {
-                    val removed = source.open().use { input -> target.stream.use { ArchiveCleaner.clean(input, it) } }
-                    "Removed ${removed.size} risky file${if (removed.size == 1) "" else "s"} from the archive"
-                }
-                Fix.NONE -> {
-                    target.stream.close()
-                    target.discard()
-                    return@withContext "This file can't be repaired — quarantine or delete it"
-                }
-            }
+        val work = File(app.cacheDir, "clean").apply { mkdirs() }
+        val originalCopy = File(work, "orig-${System.nanoTime()}")
+        try {
+            DownloadSource(app, downloadId, name).open().use { input -> originalCopy.outputStream().use { input.copyTo(it) } }
+        } catch (e: Exception) {
+            originalCopy.delete()
+            return@withContext "Couldn't read the file"
+        }
+
+        val outcome = SafeCleaner.clean(originalCopy, report.fix, work)
+        if (outcome !is SafeCleaner.Outcome.Cleaned) {
+            originalCopy.delete()
+            return@withContext (outcome as SafeCleaner.Outcome.Refused).reason
+        }
+
+        val base = name.substringBeforeLast('.', name)
+        val ext = outcome.newExtension ?: FileTypes.extOf(name)
+        val cleanedName = if (ext.isNotEmpty()) "$base.$ext" else base
+        val target = createDownloadFile(cleanedName)
+        if (target == null) {
+            originalCopy.delete(); outcome.file.delete()
+            return@withContext "Couldn't save the cleaned file"
+        }
+        try {
+            outcome.file.inputStream().use { input -> target.stream.use { input.copyTo(it) } }
+            target.finish()
         } catch (e: Exception) {
             runCatching { target.stream.close() }
             target.discard()
-            return@withContext "Cleaning failed: ${e.message ?: "unknown error"}"
+            originalCopy.delete(); outcome.file.delete()
+            return@withContext "Couldn't save the cleaned file — nothing was changed"
         }
-        target.finish()
 
-        // Re-scan the cleaned copy so you can see it's safe now.
-        val after = target.scanSource?.let { runCatching { scanner.scan(it) }.getOrNull() }
-        store.addCleaned(CleanedFile(cleanedName, target.uri.toString(), after, System.currentTimeMillis()))
-
-        // Remove the infected original.
+        val backup = keepBackup(originalCopy, name)
+        outcome.file.delete()
+        val after = target.scanSource?.let { runCatching { scanner.scan(it, useVirusTotal = false) }.getOrNull() }
+        store.addCleaned(
+            CleanedFile(cleanedName, target.uri.toString(), after, System.currentTimeMillis(), backup?.path, null, outcome.summary)
+        )
         downloader.delete(downloadId)
         store.forget(downloadId)
-        message + if (after != null && after.verdict == Verdict.CLEAN) ". The clean copy passed a re-scan." else "."
+        outcome.summary + ". Saved to Downloads/Downloader/Cleaned; the original is kept for 30 days in case you need it."
+    }
+
+    /** Puts the untouched original back (replacing the cleaned copy). */
+    suspend fun restoreOriginal(file: CleanedFile): String = withContext(Dispatchers.IO) {
+        val backup = file.backupPath?.let(::File)
+        if (backup == null || !backup.exists()) return@withContext "The original is no longer kept"
+        val originalName = backup.name.substringAfter('_')
+        if (file.originalPath != null) {
+            val dest = File(file.originalPath)
+            try {
+                backup.inputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
+            } catch (e: Exception) {
+                return@withContext "Couldn't restore: ${e.message}"
+            }
+            val cleaned = Uri.parse(file.uri).path?.let(::File)
+            if (cleaned != null && cleaned.path != dest.path) cleaned.delete()
+        } else {
+            val target = createDownloadFile(originalName) ?: return@withContext "Couldn't restore"
+            try {
+                backup.inputStream().use { input -> target.stream.use { input.copyTo(it) } }
+                target.finish()
+            } catch (e: Exception) {
+                target.discard()
+                return@withContext "Couldn't restore: ${e.message}"
+            }
+            runCatching { app.contentResolver.delete(Uri.parse(file.uri), null, null) }
+        }
+        backup.delete()
+        store.removeCleaned(file.uri)
+        "Original restored"
+    }
+
+    fun keepBackup(source: File, name: String): File? {
+        val dir = File(app.filesDir, "backups").apply { mkdirs() }
+        val dest = File(dir, "${System.currentTimeMillis()}_${FileTypes.sanitize(name)}")
+        return try {
+            if (!source.renameTo(dest)) {
+                source.inputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
+                source.delete()
+            }
+            dest
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Originals of cleaned files are kept 30 days. */
+    fun pruneBackups() {
+        val cutoff = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
+        File(app.filesDir, "backups").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        File(app.cacheDir, "clean").listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 3_600_000 }?.forEach { it.delete() }
     }
 
     /** Moves the file out of Downloads into the app's private quarantine folder. */
@@ -156,7 +215,14 @@ class Protection(context: Context) {
         store.removeQuarantined(file.path)
     }
 
+    /** Forget a cleaned file and drop the kept original (the cleaned file itself stays). */
+    fun dismissCleaned(file: CleanedFile) {
+        file.backupPath?.let { File(it).delete() }
+        store.removeCleaned(file.uri)
+    }
+
     fun deleteCleaned(file: CleanedFile) {
+        file.backupPath?.let { File(it).delete() }
         runCatching { app.contentResolver.delete(Uri.parse(file.uri), null, null) }
         runCatching { Uri.parse(file.uri).path?.let { if (file.uri.startsWith("file:")) File(it).delete() } }
         store.removeCleaned(file.uri)
@@ -269,12 +335,25 @@ class ScanWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result {
         val id = inputData.getLong(KEY_ID, -1L)
         if (id < 0) return Result.failure()
-        val report = Protection(applicationContext).scanDownload(id) ?: return Result.success()
-        if (report.verdict != Verdict.CLEAN) Protection.notifyThreat(applicationContext, id, report)
+        val protection = Protection(applicationContext)
+        val report = protection.scanDownload(id) ?: return Result.success()
+        if (report.verdict == Verdict.CLEAN) return Result.success()
+        if (protection.store.autoClean && shouldAutoClean(report)) {
+            val msg = protection.clean(id)
+            if (protection.store.report(id) == null) { // report is cleared only when cleaning succeeded
+                DeviceScanner.notify(applicationContext, id.toInt(), "Cleaned ${report.fileName}", msg, openProtect = false)
+                return Result.success()
+            }
+        }
+        Protection.notifyThreat(applicationContext, id, report)
         return Result.success()
     }
 
     companion object {
         const val KEY_ID = "download_id"
+
+        /** Auto-clean only what's clearly harmful; macros you may want are left for you to decide. */
+        fun shouldAutoClean(report: ScanReport) =
+            report.fix != Fix.NONE && (report.verdict == Verdict.DANGEROUS || report.fix == Fix.STRIP_PDF_SCRIPTS)
     }
 }

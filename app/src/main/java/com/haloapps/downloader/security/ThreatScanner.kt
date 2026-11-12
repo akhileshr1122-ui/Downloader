@@ -55,7 +55,7 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
         OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     }
 
-    suspend fun scan(source: ScanSource): ScanReport = withContext(Dispatchers.IO) {
+    suspend fun scan(source: ScanSource, useVirusTotal: Boolean = true): ScanReport = withContext(Dispatchers.IO) {
         val findings = mutableListOf<Finding>()
         val name = source.name
         val ext = FileTypes.extOf(name)
@@ -87,24 +87,8 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
         val h = head.copyOf(headLen)
         val kind = sniff(h)
 
-        if (containsAscii(h, EICAR)) {
-            findings += Finding(Verdict.DANGEROUS, "EICAR antivirus test file (harmless test, detected correctly)")
-        }
-
-        val looksHarmless = claimed in setOf(Category.DOCUMENT, Category.IMAGE, Category.VIDEO, Category.AUDIO)
-        when (kind) {
-            Kind.WINDOWS_EXE, Kind.ELF, Kind.MACH_O -> {
-                if (looksHarmless) {
-                    findings += Finding(Verdict.DANGEROUS, "This is really a ${kind.label} disguised as a .$ext file")
-                } else {
-                    findings += Finding(Verdict.CLEAN, "${kind.label.replaceFirstChar { it.uppercase() }} — it can't run on your phone, but only run it on a computer if you trust the site")
-                }
-            }
-            Kind.SCRIPT -> {
-                if (looksHarmless) findings += Finding(Verdict.DANGEROUS, "This is really a script disguised as a .$ext file")
-            }
-            else -> Unit
-        }
+        findings += headerFindings(ext, claimed, h, kind)
+        val looksHarmless = claimed in HARMLESS
 
         when {
             kind == Kind.PDF || ext == "pdf" -> {
@@ -116,6 +100,7 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
                 val zip = checkZip(source, ext, looksHarmless)
                 findings += zip.findings
                 if (zip.removable && ext in PLAIN_ARCHIVES) fix = Fix.REMOVE_ARCHIVE_ENTRIES
+                if (zip.macros && ext in OFFICE_MACRO_EXTS) fix = Fix.STRIP_OFFICE_MACROS
                 if (zip.isApk) findings += checkApk(source, size)
             }
             kind == Kind.OLE -> {
@@ -126,11 +111,54 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
             ext in SCRIPT_EXTS || kind == Kind.SCRIPT -> findings += checkScript(source)
         }
 
-        findings += virusTotal(sha)
+        if (useVirusTotal) findings += virusTotalLookup(sha)
 
         val verdict = findings.maxOfOrNull { it.severity } ?: Verdict.CLEAN
         if (verdict == Verdict.CLEAN) fix = Fix.NONE
         ScanReport(name, verdict, findings, sha, fix, System.currentTimeMillis())
+    }
+
+    /**
+     * Fast check for big media files during a phone scan: reads only the name and the first 8 KB,
+     * which is enough to catch programs disguised as photos, videos or music.
+     */
+    suspend fun quickScan(source: ScanSource): ScanReport = withContext(Dispatchers.IO) {
+        val name = source.name
+        val ext = FileTypes.extOf(name)
+        val h = source.open().use { it.readNBytesCompat(8192) }
+        val findings = mutableListOf<Finding>()
+        checkName(name)?.let(findings::add)
+        findings += headerFindings(ext, FileTypes.categoryForExt(ext), h, sniff(h))
+        val verdict = findings.maxOfOrNull { it.severity } ?: Verdict.CLEAN
+        ScanReport(name, verdict, findings, "", Fix.NONE, System.currentTimeMillis())
+    }
+
+    private fun headerFindings(ext: String, claimed: Category, h: ByteArray, kind: Kind): List<Finding> {
+        val findings = mutableListOf<Finding>()
+        if (containsAscii(h, EICAR)) {
+            findings += Finding(Verdict.DANGEROUS, "EICAR antivirus test file (harmless test, detected correctly)")
+        }
+        val looksHarmless = claimed in HARMLESS
+        when (kind) {
+            Kind.WINDOWS_EXE, Kind.ELF, Kind.MACH_O -> {
+                if (looksHarmless) {
+                    findings += Finding(Verdict.DANGEROUS, "This is really a ${kind.label} disguised as a .$ext file")
+                } else {
+                    findings += Finding(Verdict.CLEAN, "${kind.label.replaceFirstChar { it.uppercase() }} — it can't run on your phone, but only run it on a computer if you trust the site")
+                }
+            }
+            Kind.SCRIPT -> {
+                if (looksHarmless) findings += Finding(Verdict.DANGEROUS, "This is really a script disguised as a .$ext file")
+            }
+            Kind.ZIP -> {
+                // A zip can't be a photo/video/song; an APK hiding as media is caught in the full scan.
+                if (claimed in setOf(Category.IMAGE, Category.VIDEO, Category.AUDIO)) {
+                    findings += Finding(Verdict.SUSPICIOUS, "This .$ext file is really an archive or app package")
+                }
+            }
+            else -> Unit
+        }
+        return findings
     }
 
     // ---- Individual checks ----
@@ -167,7 +195,7 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
         return out
     }
 
-    private class ZipResult(val findings: List<Finding>, val removable: Boolean, val isApk: Boolean)
+    private class ZipResult(val findings: List<Finding>, val removable: Boolean, val isApk: Boolean, val macros: Boolean)
 
     private fun checkZip(source: ScanSource, ext: String, looksHarmless: Boolean): ZipResult {
         val out = mutableListOf<Finding>()
@@ -175,6 +203,7 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
         var hasDex = false
         var hasManifest = false
         var hasMacros = false
+        var macroFixable = false
         var entries = 0
         try {
             ZipInputStream(source.open()).use { zip ->
@@ -211,12 +240,13 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
         if (hasMacros) {
             out += Finding(Verdict.SUSPICIOUS, "Office document with macros — don't enable macros when you open it")
         }
+        macroFixable = hasMacros
         if (risky.isNotEmpty() && ext !in setOf("apk", "apks", "xapk", "apkm", "jar", "aab")) {
             val names = risky.take(4).joinToString(", ") + if (risky.size > 4) " +${risky.size - 4} more" else ""
             val severity = if (risky.any { it.contains("EICAR") || ArchiveCleaner.isDoubleExtension(it) }) Verdict.DANGEROUS else Verdict.SUSPICIOUS
             out += Finding(severity, "Archive contains programs or scripts: $names")
         }
-        return ZipResult(out, risky.isNotEmpty(), isApk)
+        return ZipResult(out, risky.isNotEmpty(), isApk, macroFixable)
     }
 
     private fun checkApk(source: ScanSource, size: Long): List<Finding> {
@@ -263,7 +293,7 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
         }
     }
 
-    private fun virusTotal(sha: String): List<Finding> {
+    fun virusTotalLookup(sha: String): List<Finding> {
         val key = store.virusTotalKey
         if (key.isBlank()) return emptyList()
         return try {
@@ -331,6 +361,8 @@ class ThreatScanner(private val context: Context, private val store: SecuritySto
         )
         val SCRIPT_EXTS = setOf("bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "hta", "sh")
         val PLAIN_ARCHIVES = setOf("zip", "cbz")
+        val OFFICE_MACRO_EXTS = setOf("docm", "xlsm", "pptm", "ppsm", "docx", "xlsx", "pptx")
+        val HARMLESS = setOf(Category.DOCUMENT, Category.IMAGE, Category.VIDEO, Category.AUDIO)
         val SMS_PERMS = setOf(
             "android.permission.SEND_SMS", "android.permission.READ_SMS",
             "android.permission.RECEIVE_SMS", "android.permission.RECEIVE_MMS",

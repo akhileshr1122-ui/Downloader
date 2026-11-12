@@ -16,7 +16,12 @@ import com.haloapps.downloader.data.buildClient
 import com.haloapps.downloader.data.extractUrl
 import com.haloapps.downloader.data.hostOf
 import com.haloapps.downloader.data.normalizeUrl
+import com.haloapps.downloader.security.AppReport
 import com.haloapps.downloader.security.CleanedFile
+import com.haloapps.downloader.security.DeviceScanResult
+import com.haloapps.downloader.security.DeviceScanner
+import com.haloapps.downloader.security.FileThreat
+import com.haloapps.downloader.security.Verdict
 import com.haloapps.downloader.security.Protection
 import com.haloapps.downloader.security.QuarantinedFile
 import com.haloapps.downloader.security.ScanReport
@@ -32,7 +37,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
-enum class Tab { FIND, DOWNLOADS }
+enum class Tab { FIND, DOWNLOADS, PROTECT }
 
 data class UiState(
     val url: String = "",
@@ -52,6 +57,7 @@ data class UiState(
     val followPages: Boolean = false,
     val deepCheck: Boolean = false,
     val autoScan: Boolean = true,
+    val autoClean: Boolean = true,
     val virusTotalKey: String = "",
     val recent: List<String> = emptyList(),
     val message: String? = null,
@@ -60,6 +66,23 @@ data class UiState(
         (if (filter == null) item.category != Category.PAGE else item.category == filter) &&
             (query.isBlank() || item.fileName.contains(query, true) || item.label.contains(query, true) || item.url.contains(query, true))
     }
+}
+
+data class DeviceUi(
+    val result: DeviceScanResult? = null,
+    val running: Boolean = false,
+    val step: String = "",
+    val fraction: Float? = null,
+    val hasFileAccess: Boolean = false,
+    val autoProtect: Boolean = true,
+    val trusted: Set<String> = emptySet(),
+    val cleaned: List<CleanedFile> = emptyList(),
+    val busyItem: String? = null,
+) {
+    val appThreats get() = result?.apps.orEmpty().filter { it.verdict != Verdict.CLEAN && it.packageName !in trusted }
+    val fileThreats get() = result?.files.orEmpty()
+    val threatCount get() = appThreats.size + fileThreats.size
+    val settingIssues get() = result?.checks.orEmpty().count { it.ok == false }
 }
 
 data class DownloadsUi(
@@ -87,6 +110,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             followPages = prefs.getBoolean("follow", false),
             deepCheck = prefs.getBoolean("deep", false),
             autoScan = protection.store.autoScan,
+            autoClean = protection.store.autoClean,
             virusTotalKey = protection.store.virusTotalKey,
         )
     )
@@ -96,6 +120,133 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val downloads = _downloads.asStateFlow()
 
     private var scanJob: Job? = null
+
+    // ---------- Phone protection ----------
+
+    val deviceScanner = DeviceScanner(app)
+    private val _device = MutableStateFlow(DeviceUi())
+    val device = _device.asStateFlow()
+    private var deviceJob: Job? = null
+
+    init {
+        viewModelScope.launch { refreshDevice() }
+    }
+
+    suspend fun refreshDevice() {
+        val snapshot = withContext(Dispatchers.IO) {
+            Triple(deviceScanner.refreshInstalled(), deviceScanner.hasFileAccess(), protection.store.cleaned())
+        }
+        _device.update {
+            it.copy(
+                result = snapshot.first ?: it.result,
+                hasFileAccess = snapshot.second,
+                cleaned = snapshot.third,
+                autoProtect = deviceScanner.autoProtect,
+                trusted = deviceScanner.trusted,
+            )
+        }
+    }
+
+    fun onProtectResume() {
+        viewModelScope.launch { refreshDevice() }
+    }
+
+    fun startDeviceScan() {
+        if (_device.value.running) return
+        _device.update { it.copy(running = true, step = "Starting…", fraction = null) }
+        deviceJob = viewModelScope.launch {
+            try {
+                protection.pruneBackups()
+                deviceScanner.run { p -> _device.update { it.copy(step = p.step, fraction = p.fraction) } }
+                var msg: String? = null
+                if (protection.store.autoClean) {
+                    _device.update { it.copy(step = "Cleaning harmful content…", fraction = null) }
+                    val (ok, _) = deviceScanner.cleanAll(onlyAuto = true)
+                    if (ok > 0) msg = "Cleaned $ok file${if (ok == 1) "" else "s"} — originals kept for 30 days"
+                }
+                refreshDevice()
+                val d = _device.value
+                toast(msg ?: if (d.threatCount == 0) "Scan complete — no threats found" else "Scan complete — ${d.threatCount} to review")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Scan stopped: ${e.message ?: "error"}")
+            } finally {
+                _device.update { it.copy(running = false, step = "", fraction = null) }
+            }
+        }
+    }
+
+    fun cancelDeviceScan() {
+        deviceJob?.cancel()
+        _device.update { it.copy(running = false, step = "", fraction = null) }
+    }
+
+    fun setAutoProtect(v: Boolean) {
+        deviceScanner.autoProtect = v
+        _device.update { it.copy(autoProtect = v) }
+    }
+
+    fun setAutoClean(v: Boolean) {
+        protection.store.autoClean = v
+        _state.update { it.copy(autoClean = v) }
+    }
+
+    fun trustApp(pkg: String) {
+        deviceScanner.trust(pkg)
+        _device.update { it.copy(trusted = deviceScanner.trusted) }
+        toast("Marked as trusted")
+    }
+
+    fun resetTrusted() {
+        deviceScanner.resetTrusted()
+        _device.update { it.copy(trusted = emptySet()) }
+    }
+
+    fun checkAppWithVirusTotal(report: AppReport) {
+        if (protection.store.virusTotalKey.isBlank()) {
+            toast("Add a free VirusTotal key under Find → Protection first")
+            return
+        }
+        deviceAction(report.packageName) {
+            val updated = deviceScanner.withVirusTotal(report)
+            deviceScanner.replaceApp(updated)
+            updated.findings.lastOrNull { it.text.startsWith("VirusTotal") }?.text ?: "VirusTotal check done"
+        }
+    }
+
+    fun cleanFile(t: FileThreat) = deviceAction(t.path) { deviceScanner.cleanFile(t) }
+    fun quarantineFile(t: FileThreat) = deviceAction(t.path) { deviceScanner.quarantineFile(t) }
+    fun deleteFile(t: FileThreat) = deviceAction(t.path) { deviceScanner.deleteFile(t) }
+    fun restoreOriginal(f: CleanedFile) = deviceAction(f.uri) { protection.restoreOriginal(f) }
+    fun dismissCleaned(f: CleanedFile) = deviceAction(f.uri) { withContext(Dispatchers.IO) { protection.dismissCleaned(f) }; "Removed from list — the original backup was deleted" }
+
+    fun cleanAllFiles() = deviceAction("all") {
+        val (ok, refused) = deviceScanner.cleanAll(onlyAuto = false)
+        when {
+            ok == 0 && refused == 0 -> "Nothing here can be cleaned — quarantine or delete instead"
+            refused == 0 -> "Cleaned $ok file${if (ok == 1) "" else "s"}"
+            else -> "Cleaned $ok. $refused couldn't be cleaned safely and were left unchanged."
+        }
+    }
+
+    private fun deviceAction(key: String, block: suspend () -> String) {
+        if (_device.value.busyItem != null) return
+        _device.update { it.copy(busyItem = key) }
+        viewModelScope.launch {
+            val msg = try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: "Something went wrong"
+            }
+            _device.update { it.copy(busyItem = null) }
+            refreshDevice()
+            refreshDownloads()
+            toast(msg)
+        }
+    }
 
     // ---------- Input ----------
 
@@ -312,6 +463,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun clearFinished() = runAction { withContext(Dispatchers.IO) { downloader.clearFinished(downloader.query()) }; null }
     fun restoreQuarantined(f: QuarantinedFile) = runAction { protection.restore(f) }
     fun deleteQuarantined(f: QuarantinedFile) = runAction { withContext(Dispatchers.IO) { protection.deleteQuarantined(f) }; "Deleted permanently" }
+    fun restoreCleanedDownload(f: CleanedFile) = runAction { protection.restoreOriginal(f) }
     fun deleteCleaned(f: CleanedFile) = runAction { withContext(Dispatchers.IO) { protection.deleteCleaned(f) }; "Deleted" }
 
     private fun runAction(block: suspend () -> String?) {

@@ -110,7 +110,7 @@ fun DownloadsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
         item { ProtectionBanner(ui.rows.count { it.isDone }, threats, appState.autoScan) }
 
-        if (ui.rows.isEmpty() && ui.cleaned.isEmpty() && ui.quarantined.isEmpty()) {
+        if (ui.rows.isEmpty() && ui.cleaned.none { it.originalPath == null } && ui.quarantined.isEmpty()) {
             item {
                 Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Rounded.Download, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -136,18 +136,19 @@ fun DownloadsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             )
         }
 
-        if (ui.cleaned.isNotEmpty()) {
-            item { Header("Cleaned copies") }
-            items(ui.cleaned, key = { "c" + it.uri }) { f ->
+        val cleanedDownloads = ui.cleaned.filter { it.originalPath == null }
+        if (cleanedDownloads.isNotEmpty()) {
+            item { Header("Cleaned files") }
+            items(cleanedDownloads, key = { "c" + it.uri }) { f ->
                 SimpleRow(
                     icon = Icons.Rounded.GppGood,
                     tint = (f.report?.verdict ?: Verdict.CLEAN).color(),
                     title = f.name,
-                    subtitle = (f.report?.summary ?: "Cleaned") + " · Downloads/Downloader/Cleaned",
+                    subtitle = f.summary.ifBlank { f.report?.summary ?: "Cleaned" } + " · Downloads/Downloader/Cleaned",
                     onClick = { runCatching { context.startActivity(vm.protection.openCleanedIntent(f)) }.onFailure { vm.toast("No app can open this file") } },
-                    actionIcon = Icons.Rounded.Delete,
-                    actionLabel = "Delete",
-                    onAction = { vm.deleteCleaned(f) },
+                    actionIcon = if (f.backupPath != null) Icons.Rounded.Restore else Icons.Rounded.Delete,
+                    actionLabel = if (f.backupPath != null) "Restore original" else "Delete",
+                    onAction = { if (f.backupPath != null) vm.restoreCleanedDownload(f) else vm.deleteCleaned(f) },
                 )
             }
         }
@@ -410,7 +411,7 @@ private fun FileSheet(
 
         val risky = report != null && report.verdict != Verdict.CLEAN
         if (risky && report?.fix != Fix.NONE && report != null) {
-            SheetAction(Icons.Rounded.AutoFixHigh, "Clean it", "Make a safe copy with the threat removed, then delete the original", Blue, onClean)
+            SheetAction(Icons.Rounded.AutoFixHigh, "Clean it", "Strip out the harmful part. The cleaned copy is checked before it replaces anything, and the original is kept 30 days.", Blue, onClean)
         }
         if (risky) {
             SheetAction(Icons.Rounded.Lock, "Quarantine", "Move it out of Downloads so it can't be opened", Orange, onQuarantine)

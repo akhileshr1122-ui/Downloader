@@ -168,7 +168,7 @@ fun HomeScreen(state: UiState, vm: MainViewModel, modifier: Modifier = Modifier)
             }
             OptionRow(
                 "Scan downloads automatically",
-                "Checks each finished file for disguised programs, booby-trapped PDFs, macros, risky apps and archives. Threats can be cleaned or quarantined.",
+                "Checks each finished file for disguised programs, booby-trapped PDFs, macros, risky apps and archives. Harmful content is stripped out safely (see the Protect tab).",
                 state.autoScan,
                 vm::setAutoScan,
             )
