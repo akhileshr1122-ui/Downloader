@@ -48,6 +48,19 @@ When something is found you get a notification. Tap the file to:
 
 **Test it:** download the EICAR test file from <https://www.eicar.org/download-anti-malware-testfile/>. It should be flagged right away.
 
+## Browser tab
+
+A real browser built for downloading:
+- **Download buttons on the page.** A blue ⬇ appears on videos, audio, large images and every file link. Tap it to download straight away.
+- **"N on this page · Get all"** opens the full file list so you can select all or pick some.
+- **Long-press** any image or link to download it, copy it, or open it.
+- **Stays on one page.** Pop-ups, new tabs, pop-unders and "click anywhere" ad redirects are blocked, along with links that try to open other apps. Known ad and pop-under networks are filtered out. If a redirect you actually wanted gets blocked, tap **Go anyway**.
+- **No surprise downloads.** If a site tries to download without you tapping, it asks first.
+- Sites can't ask for your location, camera or microphone. Full-screen video and file uploads work.
+- **Opens links from other apps.** Pick Halo when Android asks, or set it as your default browser.
+
+Streaming players like YouTube and Netflix send video in small pieces, so they have no single file to save.
+
 ## Phone antivirus (Protect tab)
 
 **Scan phone** checks three things:

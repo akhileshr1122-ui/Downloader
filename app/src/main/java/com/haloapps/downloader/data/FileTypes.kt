@@ -228,3 +228,13 @@ fun normalizeUrl(input: String): String? {
 
 fun extractUrl(text: String): String =
     Regex("https?://\\S+").find(text)?.value?.trimEnd(')', '.', ',', ';', ']', '"', '\'') ?: text.trim()
+
+/** What the browser should load for typed text: a web address, or a Google search. */
+fun browserTarget(input: String): String {
+    val t = input.trim()
+    if (t.isEmpty()) return ""
+    val looksLikeUrl = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://").containsMatchIn(t) ||
+        (!t.contains(' ') && (t.contains('.') || t.startsWith("localhost")))
+    if (looksLikeUrl) normalizeUrl(t)?.let { return it }
+    return "https://www.google.com/search?q=" + java.net.URLEncoder.encode(t, "UTF-8")
+}

@@ -1,78 +1,166 @@
 package com.haloapps.downloader.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Message
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.haloapps.downloader.data.Category
 import com.haloapps.downloader.data.FileTypes
-import com.haloapps.downloader.data.normalizeUrl
+import com.haloapps.downloader.data.browserTarget
+import com.haloapps.downloader.data.hostOf
+import kotlinx.coroutines.launch
 import org.json.JSONTokener
 import java.util.Collections
+import java.util.UUID
 
-@SuppressLint("SetJavaScriptEnabled")
+private data class PendingDownload(val url: String, val ua: String?, val disposition: String?, val mime: String?, val length: Long, val referer: String)
+private data class LongPress(val url: String, val isImage: Boolean)
+
+/**
+ * Halo's browser. Adds download buttons to pages, and keeps you on one page:
+ * pop-ups, new tabs, pop-unders, "click anywhere" ad redirects and app-launch links are blocked.
+ */
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility", "JavascriptInterface")
 @Composable
-fun BrowserScreen(state: UiState, vm: MainViewModel) {
+fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+
     val captured = remember { Collections.synchronizedSet(LinkedHashSet<String>()) }
     var capturedCount by remember { mutableIntStateOf(0) }
-    var address by remember { mutableStateOf(state.browserUrl) }
-    var loading by remember { mutableFloatStateOf(0f) }
+    var pageFound by remember { mutableIntStateOf(0) }
+    var blocked by remember { mutableIntStateOf(0) }
+    var address by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf(false) }
+    var loading by remember { mutableFloatStateOf(1f) }
     var canBack by remember { mutableStateOf(false) }
     var canForward by remember { mutableStateOf(false) }
+    var onStartPage by remember { mutableStateOf(true) }
+    var secure by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<PendingDownload?>(null) }
+    var longPress by remember { mutableStateOf<LongPress?>(null) }
+    var streamSheet by remember { mutableStateOf(false) }
+    var fullscreenView by remember { mutableStateOf<View?>(null) }
+    var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    // Sites the user chose to allow redirects to, this session.
+    val allowedSites = remember { mutableSetOf<String>() }
+    // Last time the user touched the page — downloads and new pages need a real tap.
+    val lastTouch = remember { longArrayOf(0L) }
+    val lastLinkTap = remember { longArrayOf(0L) }
+    fun recentTouch(ms: Long) = SystemClock.uptimeMillis() - lastTouch[0] < ms
+
+    val token = remember { UUID.randomUUID().toString() }
+    val bridgeName = remember { "halo_" + UUID.randomUUID().toString().replace("-", "").take(10) }
+    val script = remember {
+        context.assets.open("download_buttons.js").bufferedReader().use { it.readText() }
+            .replace("__BRIDGE__", bridgeName).replace("__TOKEN__", token)
+    }
+
+    val fileChooser = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        fileCallback?.onReceiveValue(uris.toTypedArray())
+        fileCallback = null
+    }
+
+    fun showBlocked(message: String, goUrl: String? = null) {
+        blocked++
+        scope.launch {
+            val r = snackbar.showSnackbar(message, actionLabel = if (goUrl != null) "Go anyway" else null, duration = SnackbarDuration.Short)
+            if (r == SnackbarResult.ActionPerformed && goUrl != null) {
+                allowedSites += BrowserGuard.site(Uri.parse(goUrl).host)
+                vm.openBrowser(goUrl)
+            }
+        }
+    }
 
     val webView = remember {
         WebView(context).apply {
@@ -83,17 +171,68 @@ fun BrowserScreen(state: UiState, vm: MainViewModel) {
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.mediaPlaybackRequiresUserGesture = true
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(true) // so we can intercept and block new windows
+            settings.setGeolocationEnabled(false)
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun download(t: String, url: String, name: String) {
+                    if (t != token) return
+                    post {
+                        if (!recentTouch(2500)) return@post // only real taps on our buttons
+                        vm.downloadUrl(url, name, this@apply.url ?: url)
+                    }
+                }
+
+                @JavascriptInterface
+                fun found(t: String, n: Int) {
+                    if (t == token) post { pageFound = n }
+                }
+
+                @JavascriptInterface
+                fun stream(t: String) {
+                    if (t == token) post { if (recentTouch(2500)) streamSheet = true }
+                }
+            }, bridgeName)
+
+            setOnTouchListener { _, ev ->
+                if (ev.action == MotionEvent.ACTION_UP) {
+                    lastTouch[0] = SystemClock.uptimeMillis()
+                    val type = hitTestResult.type
+                    if (type == WebView.HitTestResult.SRC_ANCHOR_TYPE || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+                        lastLinkTap[0] = lastTouch[0]
+                    }
+                }
+                false
+            }
+
+            setOnLongClickListener {
+                val h = hitTestResult
+                val extra = h.extra
+                when {
+                    extra.isNullOrBlank() || !extra.startsWith("http") -> false
+                    h.type == WebView.HitTestResult.IMAGE_TYPE || h.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                        longPress = LongPress(extra, true); true
+                    }
+                    h.type == WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                        longPress = LongPress(extra, false); true
+                    }
+                    else -> false
+                }
+            }
+
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                    // Remember media/files the page loads by itself (e.g. videos started by JavaScript).
+                    if (BrowserGuard.isBlocked(request.url)) return BrowserGuard.blockedResponse()
+                    // Remember media the page loads by itself (e.g. videos started by JavaScript).
                     val u = request.url.toString()
                     if (u.startsWith("http")) {
                         val item = FileTypes.itemFor(u, "", "")
-                        if (item != null && item.category != Category.PAGE && item.category != Category.IMAGE &&
-                            FileTypes.extOf(item.fileName) != "ts"
+                        if (item != null && item.category in setOf(Category.VIDEO, Category.AUDIO, Category.DOCUMENT, Category.ARCHIVE, Category.APP) &&
+                            FileTypes.extOf(item.fileName) !in setOf("ts", "m4s")
                         ) {
                             if (captured.add(item.url)) view.post { capturedCount = captured.size }
                         }
@@ -101,32 +240,120 @@ fun BrowserScreen(state: UiState, vm: MainViewModel) {
                     return null
                 }
 
-                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                    address = url
-                    captured.clear()
-                    capturedCount = 0
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val target = request.url.toString()
+                    val scheme = request.url.scheme?.lowercase()
+                    if (scheme != "http" && scheme != "https") {
+                        if (request.isForMainFrame) showBlocked("Blocked the page from opening another app")
+                        return true
+                    }
+                    if (!request.isForMainFrame || request.isRedirect) return false
+                    if (BrowserGuard.isBlocked(request.url)) {
+                        showBlocked("Blocked an ad redirect")
+                        return true
+                    }
+                    val current = view.url
+                    val crossSite = current != null && !current.startsWith("about:") && !BrowserGuard.sameSite(current, target)
+                    val tappedLink = SystemClock.uptimeMillis() - lastLinkTap[0] < 1500
+                    val allowed = BrowserGuard.site(request.url.host) in allowedSites
+                    if (crossSite && !tappedLink && !allowed) {
+                        showBlocked("Blocked a redirect to ${hostOf(target)}", target)
+                        return true
+                    }
+                    return false
                 }
 
-                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    if (url.startsWith("about:")) return
+                    onStartPage = false
                     address = url
+                    secure = url.startsWith("https")
+                    captured.clear()
+                    capturedCount = 0
+                    pageFound = 0
+                }
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (!url.startsWith("about:")) view.evaluateJavascript(script, null)
                     canBack = view.canGoBack()
                     canForward = view.canGoForward()
                 }
 
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    val scheme = request.url.scheme
-                    return !(scheme == "http" || scheme == "https")
+                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                    if (!url.startsWith("about:")) {
+                        address = url
+                        view.evaluateJavascript(script, null)
+                    }
+                    canBack = view.canGoBack()
+                    canForward = view.canGoForward()
                 }
             }
+
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView, newProgress: Int) {
                     loading = newProgress / 100f
                 }
+
+                // Pop-ups / new tabs: open real link taps in this page, block everything else.
+                override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                    val tappedLink = isUserGesture && SystemClock.uptimeMillis() - lastLinkTap[0] < 1500
+                    if (!tappedLink) {
+                        showBlocked("Blocked a pop-up")
+                        return false
+                    }
+                    val temp = WebView(view.context)
+                    temp.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+                            val url = req.url.toString()
+                            if (BrowserGuard.isBlocked(req.url) || !url.startsWith("http")) showBlocked("Blocked a pop-up")
+                            else view.loadUrl(url)
+                            v.post { v.destroy() }
+                            return true
+                        }
+                    }
+                    (resultMsg.obj as WebView.WebViewTransport).webView = temp
+                    resultMsg.sendToTarget()
+                    view.postDelayed({ runCatching { temp.destroy() } }, 10_000)
+                    return true
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+
+                override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+                    callback.invoke(origin, false, false)
+                }
+
+                override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                    fullscreenView = view
+                    fullscreenCallback = callback
+                }
+
+                override fun onHideCustomView() {
+                    fullscreenView = null
+                    fullscreenCallback = null
+                }
+
+                override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                    fileCallback?.onReceiveValue(emptyArray())
+                    fileCallback = callback
+                    val type = params.acceptTypes?.firstOrNull { it.isNotBlank() } ?: "*/*"
+                    runCatching { fileChooser.launch(type) }.onFailure {
+                        callback.onReceiveValue(emptyArray())
+                        fileCallback = null
+                    }
+                    return true
+                }
             }
+
             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
-                vm.downloadFromBrowser(url, userAgent, contentDisposition, mimetype, contentLength, this.url ?: url)
+                val referer = this.url ?: url
+                if (recentTouch(5000)) {
+                    vm.downloadFromBrowser(url, userAgent, contentDisposition, mimetype, contentLength, referer)
+                } else {
+                    // A download the page started on its own — ask first.
+                    pending = PendingDownload(url, userAgent, contentDisposition, mimetype, contentLength, referer)
+                }
             }
-            loadUrl(state.browserUrl)
         }
     }
 
@@ -137,8 +364,37 @@ fun BrowserScreen(state: UiState, vm: MainViewModel) {
         }
     }
 
-    BackHandler(enabled = !state.showResults) {
-        if (webView.canGoBack()) webView.goBack() else vm.closeBrowser()
+    // Load whatever the rest of the app asks for (Open in browser, shared links, typed address).
+    LaunchedEffect(state.browserNav) {
+        if (state.browserUrl.isNotBlank()) {
+            onStartPage = false
+            address = state.browserUrl
+            webView.loadUrl(state.browserUrl)
+        }
+    }
+
+    LaunchedEffect(active) {
+        if (active) webView.onResume() else webView.onPause()
+    }
+
+    BackHandler(enabled = active && !state.showResults) {
+        when {
+            fullscreenView != null -> fullscreenCallback?.onCustomViewHidden()
+            webView.canGoBack() -> webView.goBack()
+            !onStartPage -> { onStartPage = true; webView.loadUrl("about:blank"); address = "" }
+            else -> vm.setTab(Tab.FIND)
+        }
+    }
+
+    fun go(text: String) {
+        focus.clearFocus()
+        editing = false
+        val target = browserTarget(text)
+        if (target.isNotBlank()) {
+            onStartPage = false
+            address = target
+            webView.loadUrl(target)
+        }
     }
 
     fun scanPage() {
@@ -149,69 +405,236 @@ fun BrowserScreen(state: UiState, vm: MainViewModel) {
         }
     }
 
-    Scaffold(
-        topBar = {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            // Toolbar
             Surface(shadowElevation = 2.dp) {
-                Column(Modifier.statusBarsPadding()) {
-                    Row(Modifier.padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = vm::closeBrowser) { Icon(Icons.Rounded.Close, "Close browser") }
+                Column {
+                    Row(Modifier.padding(horizontal = 2.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { webView.goBack() }, enabled = canBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                        IconButton(onClick = { webView.goForward() }, enabled = canForward) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward") }
                         OutlinedTextField(
-                            value = address,
-                            onValueChange = { address = it },
+                            value = if (editing) address else prettyAddress(address),
+                            onValueChange = { address = it; editing = true },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
+                            placeholder = { Text("Search or type a web address") },
                             textStyle = MaterialTheme.typography.bodyMedium,
                             shape = RoundedCornerShape(24.dp),
+                            leadingIcon = if (!onStartPage && !editing) {
+                                { Icon(if (secure) Icons.Rounded.Lock else Icons.Rounded.Public, null, Modifier.size(16.dp)) }
+                            } else null,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(onGo = {
-                                focus.clearFocus()
-                                val target = normalizeUrl(address)
-                                    ?: "https://www.google.com/search?q=" + java.net.URLEncoder.encode(address, "UTF-8")
-                                webView.loadUrl(target)
-                            }),
+                            keyboardActions = KeyboardActions(onGo = { go(address) }),
                         )
-                        IconButton(onClick = { webView.reload() }) { Icon(Icons.Rounded.Refresh, "Reload") }
+                        if (loading < 1f && !onStartPage) {
+                            IconButton(onClick = { webView.stopLoading() }) { Icon(Icons.Rounded.Close, "Stop") }
+                        } else {
+                            IconButton(onClick = { if (onStartPage) go(address) else webView.reload() }) {
+                                Icon(if (onStartPage) Icons.Rounded.Search else Icons.Rounded.Refresh, "Reload")
+                            }
+                        }
                     }
-                    if (loading < 1f) {
+                    if (loading < 1f && !onStartPage) {
                         LinearProgressIndicator(progress = { loading }, modifier = Modifier.fillMaxWidth().height(2.dp))
                     }
                 }
             }
-        },
-        bottomBar = {
-            Surface(shadowElevation = 8.dp) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { webView.goBack() }, enabled = canBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
-                    }
-                    IconButton(onClick = { webView.goForward() }, enabled = canForward) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward")
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Button(
-                        onClick = { scanPage() },
-                        enabled = !state.scanning,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.height(48.dp),
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
+                if (onStartPage) {
+                    StartPage(state.recent, onOpen = ::go)
+                } else {
+                    // Floating bar: files found + blocked count
+                    Row(
+                        Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (state.scanning) {
-                            CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.Search, null, Modifier.size(20.dp))
+                        if (blocked > 0) {
+                            Pill(color = Color(0xEE1C1C1E)) {
+                                Icon(Icons.Rounded.Shield, null, tint = Green, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("$blocked blocked", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            }
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (capturedCount > 0) "Find files (+$capturedCount media)" else "Find files on this page")
+                        val total = pageFound + capturedCount
+                        Pill(color = Blue, onClick = { if (!state.scanning) scanPage() }) {
+                            if (state.scanning) CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                            else Icon(Icons.Rounded.Download, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (total > 0) "$total on this page · Get all" else "Find files",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                 }
             }
-        },
-    ) { pad ->
-        AndroidView(factory = { webView }, modifier = Modifier.padding(pad).fillMaxSize())
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp))
+    }
+
+    // Full-screen video
+    fullscreenView?.let { v ->
+        Dialog(
+            onDismissRequest = { fullscreenCallback?.onCustomViewHidden() },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            AndroidView(factory = { (v.parent as? android.view.ViewGroup)?.removeView(v); v }, modifier = Modifier.fillMaxSize().background(Color.Black))
+        }
+    }
+
+    pending?.let { p ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Download this file?") },
+            text = {
+                Text(
+                    "${hostOf(p.referer)} is trying to download " +
+                        (FileTypes.fileNameFromDisposition(p.disposition) ?: Uri.parse(p.url).lastPathSegment ?: "a file") +
+                        " without you tapping a download link.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.downloadFromBrowser(p.url, p.ua, p.disposition, p.mime, p.length, p.referer)
+                    pending = null
+                }) { Text("Download") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Block") } },
+        )
+    }
+
+    longPress?.let { lp ->
+        AlertDialog(
+            onDismissRequest = { longPress = null },
+            title = { Text(if (lp.isImage) "Image" else "Link", maxLines = 1) },
+            text = { Text(lp.url, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.downloadUrl(lp.url, "", webView.url ?: lp.url)
+                    longPress = null
+                }) { Text(if (lp.isImage) "Download image" else "Download link") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                            .setPrimaryClip(ClipData.newPlainText("link", lp.url))
+                        longPress = null
+                    }) { Text("Copy") }
+                    if (!lp.isImage) TextButton(onClick = { go(lp.url); longPress = null }) { Text("Open") }
+                }
+            },
+        )
+    }
+
+    if (streamSheet) {
+        val media = synchronized(captured) { captured.toList() }
+            .mapNotNull { FileTypes.itemFor(it, "", "") }
+            .filter { it.category == Category.VIDEO || it.category == Category.AUDIO }
+        AlertDialog(
+            onDismissRequest = { streamSheet = false },
+            title = { Text(if (media.isEmpty()) "Can't save this video" else "Pick the video to save") },
+            text = {
+                if (media.isEmpty()) {
+                    Text("This player streams the video in small pieces (like YouTube or Netflix), so there's no single file to download. Try playing it first — if the site uses a normal video file, it'll show up here.")
+                } else {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        media.forEach { m ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    vm.downloadUrl(m.url, m.fileName, webView.url ?: m.url)
+                                    streamSheet = false
+                                }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(m.category.icon(), null, tint = m.category.tint())
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(m.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(hostOf(m.url), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { streamSheet = false }) { Text("Close") } },
+        )
     }
 }
+
+@Composable
+private fun Pill(color: Color, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    Surface(
+        color = color,
+        shape = RoundedCornerShape(22.dp),
+        shadowElevation = 6.dp,
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { content() }
+    }
+}
+
+@Composable
+private fun StartPage(recent: List<String>, onOpen: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+    ) {
+        Spacer(Modifier.height(24.dp))
+        Text("Browse & download", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(
+            "Download buttons appear on videos, images and file links. Pop-ups, new tabs and ad redirects are blocked.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(20.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Search or type a web address") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+            shape = RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { onOpen(query) }),
+        )
+        if (recent.isNotEmpty()) {
+            Spacer(Modifier.height(20.dp))
+            Text("RECENT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            recent.take(8).forEach { url ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(url) }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.History, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Home, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Tip: set Halo as your default browser in Android Settings → Apps → Default apps to open every link here.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun prettyAddress(url: String): String =
+    url.removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/')

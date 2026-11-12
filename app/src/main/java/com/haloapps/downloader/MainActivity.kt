@@ -72,6 +72,9 @@ class MainActivity : ComponentActivity() {
                 vm.closeResults()
                 vm.setTab(Tab.DOWNLOADS)
             }
+            intent.action == Intent.ACTION_VIEW && intent.data?.scheme in setOf("http", "https") -> {
+                vm.openBrowser(intent.dataString.orEmpty())
+            }
             intent.action == Intent.ACTION_SEND -> {
                 vm.closeBrowser()
                 vm.handleShared(intent.getStringExtra(Intent.EXTRA_TEXT))

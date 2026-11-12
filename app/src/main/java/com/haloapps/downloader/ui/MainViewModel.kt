@@ -15,6 +15,7 @@ import com.haloapps.downloader.data.PageScanner
 import com.haloapps.downloader.data.buildClient
 import com.haloapps.downloader.data.extractUrl
 import com.haloapps.downloader.data.hostOf
+import com.haloapps.downloader.data.browserTarget
 import com.haloapps.downloader.data.normalizeUrl
 import com.haloapps.downloader.security.AppReport
 import com.haloapps.downloader.security.CleanedFile
@@ -37,14 +38,15 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
-enum class Tab { FIND, DOWNLOADS, PROTECT }
+enum class Tab { FIND, BROWSER, DOWNLOADS, PROTECT }
 
 data class UiState(
     val url: String = "",
     val tab: Tab = Tab.FIND,
     val showResults: Boolean = false,
-    val browserOpen: Boolean = false,
     val browserUrl: String = "",
+    /** Bumped every time something asks the browser to load [browserUrl]. */
+    val browserNav: Int = 0,
     val scanning: Boolean = false,
     val progress: String = "",
     val error: String? = null,
@@ -408,11 +410,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- In-app browser ----------
 
     fun openBrowser(url: String = _state.value.url) {
-        val target = normalizeUrl(url) ?: "https://www.google.com"
-        _state.update { it.copy(browserOpen = true, browserUrl = target, showResults = false, error = null) }
+        val target = browserTarget(url)
+        _state.update {
+            it.copy(tab = Tab.BROWSER, browserUrl = target, browserNav = it.browserNav + 1, showResults = false, error = null)
+        }
     }
 
-    fun closeBrowser() = _state.update { it.copy(browserOpen = false, showResults = false) }
+    fun closeBrowser() = _state.update { it.copy(showResults = false) }
+
+    /** A download button the app added to a web page was tapped. */
+    fun downloadUrl(url: String, nameHint: String, referer: String) {
+        if (!url.startsWith("http")) {
+            toast("This item is built inside the page and can't be saved.")
+            return
+        }
+        val item = FileTypes.itemFor(url, "", referer, forceFile = true, hintName = nameHint.ifBlank { null })
+            ?.let { if (it.category == Category.PAGE) it.copy(category = Category.OTHER) else it }
+            ?: return toast("Couldn't download that.")
+        viewModelScope.launch {
+            val n = withContext(Dispatchers.IO) { downloader.enqueue(listOf(item), folderFor(referer), userAgent) }
+            toast(if (n == 1) "Downloading ${item.fileName}" else "Couldn't start that download.")
+        }
+    }
 
     /** A download link tapped inside the in-app browser. */
     fun downloadFromBrowser(url: String, ua: String?, disposition: String?, mime: String?, length: Long, referer: String) {

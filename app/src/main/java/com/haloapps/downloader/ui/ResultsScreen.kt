@@ -281,7 +281,7 @@ private fun EmptyResults(state: UiState, vm: MainViewModel) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (!filtered && !state.browserOpen) {
+        if (!filtered && state.tab != Tab.BROWSER) {
             Spacer(Modifier.height(16.dp))
             FilledTonalButton(onClick = { vm.openBrowser(state.pageUrl) }, shape = RoundedCornerShape(14.dp)) {
                 Icon(Icons.Rounded.Public, null, Modifier.size(18.dp))
