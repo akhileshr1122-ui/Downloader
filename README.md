@@ -48,6 +48,31 @@ When something is found you get a notification. Tap the file to:
 
 **Test it:** download the EICAR test file from <https://www.eicar.org/download-anti-malware-testfile/>. It should be flagged right away.
 
+## Phone antivirus (Protect tab)
+
+**Scan phone** checks three things:
+- **Apps you installed.** It looks for banking-trojan patterns (a sideloaded app with accessibility control plus SMS, overlay or app-install access), spyware (hidden apps with screen, notification or device-admin access), fake apps (named "WhatsApp", "System Update" and so on but not the real package), and hidden or very old sideloaded apps. With a VirusTotal key, sideloaded APKs are also checked against 70+ engines.
+- **Files in storage.** Every file outside other apps' private folders gets the same checks as downloads. Large media files only have their file type checked. This needs the *All files access* permission.
+- **Phone settings.** Screen lock, security patch age, USB debugging, root, encryption, and Play Protect.
+
+In the background it checks new apps within an hour of install and runs a full scan once a day.
+Android doesn't let any app uninstall another app by itself, so Halo opens the uninstall screen for you.
+
+### Safe cleaning (never corrupts a good file)
+
+| Threat | What gets removed | How it's verified before anything changes |
+|---|---|---|
+| PDF scripts, auto-actions, launch commands, embedded files | Disarmed in place, same file size | The cleaned PDF must open, have the same page count and page sizes, render page 1, and have no threats left |
+| Programs or scripts inside a zip | Those entries only | Every remaining file has the same CRC-32 and size as in the original, and the zip reads back with valid checksums |
+| Office macros (.docm/.xlsm/.pptm) | The VBA project, saved as .docx/.xlsx/.pptx | Same zip checks, edited XML must parse, and every part listed in the document still exists |
+
+- Clean files are never modified, and neither are files whose threat can't be removed (those can be quarantined or deleted).
+- The original is backed up **before** the cleaned file replaces it, and kept for 30 days. Tap **Undo** to restore it.
+- If any check fails, the file is left exactly as it was and you're told why.
+- Auto-clean (on by default) only handles clearly harmful content. Office macros are removed only when you ask, because some spreadsheets need them.
+
+Google Play: `QUERY_ALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` are allowed for antivirus apps, but you must fill in their declaration forms in Play Console.
+
 ## What it can't download
 
 - Streaming video built from many small pieces (YouTube, Netflix, HLS/DASH players). It only gets the playlist file.
