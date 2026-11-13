@@ -1,0 +1,271 @@
+package com.haloapps.downloader.automate
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/** What the runner needs from the browser. All calls happen on the main thread. */
+interface FlowHost {
+    val currentUrl: String?
+    fun loadUrl(url: String)
+    fun goBack()
+    /** Runs JavaScript in the page (the flow script is injected first). */
+    fun runScript(js: String)
+    fun pageHtml(callback: (String) -> Unit)
+}
+
+data class LogLine(val row: Int, val text: String, val ok: Boolean)
+
+data class RunStatus(
+    val flowId: String,
+    val flowName: String,
+    val row: Int,
+    val rows: Int,
+    val step: String,
+    val okRows: Int = 0,
+    val failedRows: Int = 0,
+    val downloads: Int = 0,
+    val log: List<LogLine> = emptyList(),
+    val finished: Boolean = false,
+)
+
+private class StepFailed(message: String) : Exception(message)
+
+/**
+ * Runs a flow over every row of its list: opens pages, taps, types, loops through links and
+ * pages, and downloads — waiting for pages to load and buttons to appear along the way.
+ */
+class FlowRunner(
+    private val scope: CoroutineScope,
+    private val downloadAll: suspend (html: String, pageUrl: String, kinds: String) -> Int,
+) {
+    private var host: FlowHost? = null
+    private var job: Job? = null
+    private val results = ConcurrentHashMap<String, CompletableDeferred<Pair<Boolean, String>>>()
+    private val started = AtomicInteger()
+    private val finished = AtomicInteger()
+
+    private val _status = MutableStateFlow<RunStatus?>(null)
+    val status = _status.asStateFlow()
+
+    val isRunning: Boolean get() = job?.isActive == true
+
+    fun attach(h: FlowHost?) {
+        host = h
+    }
+
+    // Signals from the browser
+    fun onPageStarted() { started.incrementAndGet() }
+    fun onPageFinished() { finished.incrementAndGet() }
+    fun onDownload() {
+        if (isRunning) _status.update { it?.copy(downloads = it.downloads + 1) }
+    }
+    fun onResult(id: String, ok: Boolean, data: String) {
+        results.remove(id)?.complete(ok to data)
+    }
+
+    fun dismiss() {
+        if (!isRunning) _status.value = null
+    }
+
+    fun stop() {
+        job?.cancel()
+        _status.update { it?.copy(finished = true, step = "Stopped") }
+    }
+
+    fun start(flow: Flow) {
+        if (isRunning) return
+        val rows = flow.input.rows.ifEmpty { listOf(emptyMap()) }
+        _status.value = RunStatus(flow.id, flow.name, 0, rows.size, "Starting…")
+        job = scope.launch {
+            // Wait for the browser to be ready.
+            val ready = withTimeoutOrNull(10_000) { while (host == null) delay(100); true }
+            if (ready == null) {
+                log(0, "The browser didn't open", false)
+                _status.update { it?.copy(finished = true, step = "Couldn't start") }
+                return@launch
+            }
+            try {
+                rows.forEachIndexed { i, row ->
+                    _status.update { it?.copy(row = i + 1) }
+                    try {
+                        execute(flow.steps, 0, flow.steps.size, row, i + 1)
+                        _status.update { it?.copy(okRows = it.okRows + 1) }
+                        log(i + 1, "Row ${i + 1} done", true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _status.update { it?.copy(failedRows = it.failedRows + 1) }
+                        log(i + 1, "Row ${i + 1} failed: ${e.message}", false)
+                        if (!flow.skipFailedRows) throw StepFailed("Stopped after a failed row")
+                    }
+                }
+                _status.update { it?.copy(finished = true, step = "Finished") }
+            } catch (e: CancellationException) {
+                _status.update { it?.copy(finished = true, step = "Stopped") }
+            } catch (e: Exception) {
+                _status.update { it?.copy(finished = true, step = e.message ?: "Stopped") }
+            }
+        }
+    }
+
+    // ---------- Engine ----------
+
+    private suspend fun execute(steps: List<FlowStep>, from: Int, to: Int, row: Map<String, String>, rowNo: Int) {
+        var pc = from
+        var repeatStart = from
+        var pagesSeen = 0
+        while (pc < to) {
+            val step = steps[pc]
+            setStep("${pc + 1}/${steps.size} · ${step.description}")
+            when (step.type) {
+                StepType.OPEN -> {
+                    val url = fillTemplate(step.value, row).ifBlank { row["url"].orEmpty() }
+                    if (url.isBlank()) throw StepFailed("No link to open")
+                    load(url)
+                    repeatStart = pc + 1
+                }
+
+                StepType.CLICK -> action(step, "click", row)
+
+                StepType.CLICK_ALL -> {
+                    val n = action(step, "clickAll", row)
+                    log(rowNo, "Tapped $n × ${step.target}", true)
+                }
+
+                StepType.TYPE -> action(step, "type", row)
+                StepType.SELECT -> action(step, "select", row)
+                StepType.WAIT_FOR -> action(step, "waitFor", row, wait = 90_000)
+                StepType.WAIT -> delay(((step.value.toDoubleOrNull() ?: 3.0) * 1000).toLong())
+
+                StepType.DOWNLOAD_ALL -> {
+                    val h = host ?: throw StepFailed("Browser closed")
+                    val html = CompletableDeferred<String>()
+                    h.pageHtml { html.complete(it) }
+                    val n = downloadAll(withTimeoutOrNull(15_000) { html.await() }.orEmpty(), h.currentUrl.orEmpty(), step.value)
+                    log(rowNo, "Started $n download${if (n == 1) "" else "s"}", n > 0)
+                    if (n == 0 && !step.optional) throw StepFailed("No files on the page")
+                }
+
+                StepType.FOR_EACH_LINK -> {
+                    val end = loopEnd(steps, pc, to)
+                    val links = runCatching { JSONArray(action(step, "links", row)) }.getOrNull()
+                    val list = (0 until (links?.length() ?: 0)).map { links!!.getString(it) }
+                    log(rowNo, "Found ${list.size} links like ${step.target}", list.isNotEmpty())
+                    val listPage = host?.currentUrl
+                    list.forEachIndexed { i, link ->
+                        setStep("Link ${i + 1}/${list.size}")
+                        load(link)
+                        try {
+                            execute(steps, pc + 1, end, row, rowNo)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            log(rowNo, "Link ${i + 1} skipped: ${e.message}", false)
+                        }
+                    }
+                    if (listPage != null && end < to) load(listPage)
+                    pc = end // END_LOOP is skipped below
+                }
+
+                StepType.REPEAT_NEXT -> {
+                    val exists = runCatching { action(step.copy(optional = true), "exists", row) }.getOrDefault("0") == "1"
+                    if (exists && pagesSeen < 200) {
+                        pagesSeen++
+                        action(step, "click", row)
+                        log(rowNo, "Next page (${pagesSeen + 1})", true)
+                        pc = repeatStart
+                        continue
+                    }
+                }
+
+                StepType.END_LOOP -> Unit
+                StepType.BACK -> {
+                    val before = finished.get()
+                    host?.goBack()
+                    waitFor { finished.get() > before }
+                }
+            }
+            pc++
+        }
+    }
+
+    /** Index of the END_LOOP that closes the loop starting at [start] (or the end of the flow). */
+    private fun loopEnd(steps: List<FlowStep>, start: Int, to: Int): Int {
+        var depth = 0
+        for (i in start + 1 until to) {
+            when (steps[i].type) {
+                StepType.FOR_EACH_LINK -> depth++
+                StepType.END_LOOP -> if (depth == 0) return i else depth--
+                else -> Unit
+            }
+        }
+        return to
+    }
+
+    /** Runs one page action and waits for any page load it causes. Returns the action's data. */
+    private suspend fun action(step: FlowStep, op: String, row: Map<String, String>, wait: Long? = null): String {
+        val h = host ?: throw StepFailed("Browser closed")
+        val id = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Pair<Boolean, String>>()
+        results[id] = deferred
+        val waitMs = wait ?: if (step.optional) 8_000L else 45_000L
+        val cmd = JSONObject()
+            .put("id", id)
+            .put("op", op)
+            .put("sig", step.sig ?: JSONObject())
+            .put("value", fillTemplate(step.value, row))
+            .put("wait", waitMs)
+            .put("delay", 350)
+        val startedBefore = started.get()
+        h.runScript("window.__haloFlow.run($cmd);")
+        val result = withTimeoutOrNull(waitMs + if (op == "clickAll") 600_000 else 10_000) { deferred.await() }
+        results.remove(id)
+        if (result == null || !result.first) {
+            if (step.optional) {
+                log(0, "Skipped (not on this page): ${step.description}", true)
+                return ""
+            }
+            throw StepFailed("Couldn't ${step.description.replaceFirstChar { it.lowercase() }}")
+        }
+        if (op == "click" || op == "clickAll" || op == "select") settle(startedBefore)
+        return result.second
+    }
+
+    private suspend fun load(url: String) {
+        val h = host ?: throw StepFailed("Browser closed")
+        val before = finished.get()
+        h.loadUrl(url)
+        if (!waitFor(60_000) { finished.get() > before }) throw StepFailed("Page didn't load: $url")
+        delay(800)
+    }
+
+    /** After a tap: if it started loading a new page, wait for that page. */
+    private suspend fun settle(startedBefore: Int) {
+        delay(1_200)
+        if (started.get() > startedBefore) {
+            waitFor(60_000) { finished.get() >= started.get() }
+            delay(800)
+        }
+    }
+
+    private suspend fun waitFor(ms: Long = 60_000, check: () -> Boolean): Boolean =
+        withTimeoutOrNull(ms) { while (!check()) delay(200); true } ?: false
+
+    private fun setStep(text: String) = _status.update { it?.copy(step = text) }
+
+    private fun log(row: Int, text: String, ok: Boolean) =
+        _status.update { s -> s?.copy(log = (s.log + LogLine(row, text, ok)).takeLast(200)) }
+}

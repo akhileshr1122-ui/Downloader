@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
@@ -100,6 +101,7 @@ import com.haloapps.downloader.data.Category
 import com.haloapps.downloader.data.FileTypes
 import com.haloapps.downloader.data.browserTarget
 import com.haloapps.downloader.data.hostOf
+import com.haloapps.downloader.automate.FlowHost
 import kotlinx.coroutines.launch
 import org.json.JSONTokener
 import java.util.Collections
@@ -153,7 +155,15 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     val token = remember { UUID.randomUUID().toString() }
     val bridgeName = remember { "halo_" + UUID.randomUUID().toString().replace("-", "").take(10) }
     val pilot = vm.autopilot
+    val runner = vm.flowRunner
     val autoRun by pilot.run.collectAsStateWithLifecycle()
+    val flowStatus by runner.status.collectAsStateWithLifecycle()
+    /** Halo itself is driving the page (learned routine or a flow) — allow its pop-ups and downloads. */
+    fun automating() = pilot.isRunning || runner.isRunning
+    val flowScript = remember {
+        context.assets.open("flow.js").bufferedReader().use { it.readText() }
+            .replace("__BRIDGE__", bridgeName).replace("__TOKEN__", token)
+    }
     val hooks = remember { BrowserHooks() }
     val autoScript = remember {
         context.assets.open("autopilot.js").bufferedReader().use { it.readText() }
@@ -204,7 +214,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 fun download(t: String, url: String, name: String) {
                     if (t != token) return
                     post {
-                        if (!recentTouch(2500) && !pilot.isRunning) return@post // only real taps (or Halo's auto-run)
+                        if (!recentTouch(2500) && !automating()) return@post // only real taps (or Halo's auto-run)
                         vm.downloadUrl(url, name, this@apply.url ?: url)
                         hooks.afterDownload()
                     }
@@ -222,7 +232,17 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
                 @JavascriptInterface
                 fun stream(t: String) {
-                    if (t == token) post { if (recentTouch(2500) || pilot.isRunning) streamSheet = true }
+                    if (t == token) post { if (recentTouch(2500) || automating()) streamSheet = true }
+                }
+
+                @JavascriptInterface
+                fun flowResult(t: String, id: String, ok: Boolean, data: String) {
+                    if (t == token) runner.onResult(id, ok, data)
+                }
+
+                @JavascriptInterface
+                fun flowRecord(t: String, json: String) {
+                    if (t == token) post { vm.recordEvent(json) }
                 }
 
                 @JavascriptInterface
@@ -300,7 +320,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                     val tappedLink = SystemClock.uptimeMillis() - lastLinkTap[0] < 1500
                     val tappedDownload = SystemClock.uptimeMillis() - lastDownloadTap.get() < 2000
                     val allowed = BrowserGuard.site(request.url.host) in allowedSites
-                    if (crossSite && !tappedLink && !tappedDownload && !allowed && !pilot.isRunning) {
+                    if (crossSite && !tappedLink && !tappedDownload && !allowed && !automating()) {
                         showBlocked("Blocked a redirect to ${hostOf(target)}", target)
                         return true
                     }
@@ -308,6 +328,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 }
 
                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    runner.onPageStarted()
                     if (url.startsWith("about:")) return
                     onStartPage = false
                     address = url
@@ -320,8 +341,10 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 override fun onPageFinished(view: WebView, url: String) {
                     if (!url.startsWith("about:")) {
                         view.evaluateJavascript(script, null)
+                        view.evaluateJavascript("$flowScript;window.__haloRecOn=${hooks.recording()};", null)
                         hooks.pageFinished(url)
                     }
+                    runner.onPageFinished()
                     canBack = view.canGoBack()
                     canForward = view.canGoForward()
                 }
@@ -346,7 +369,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 // their links after that), but no ad page jumps in front of you.
                 override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
                     val now = SystemClock.uptimeMillis()
-                    if ((!isUserGesture || now - lastTouch[0] > 2000) && !pilot.isRunning) {
+                    if ((!isUserGesture || now - lastTouch[0] > 2000) && !automating()) {
                         showBlocked("Blocked a pop-up")
                         return false
                     }
@@ -385,7 +408,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
                 val referer = this.url ?: url
-                if (recentTouch(5000) || pilot.isRunning) {
+                if (recentTouch(5000) || automating()) {
                     vm.downloadFromBrowser(url, userAgent, contentDisposition, mimetype, contentLength, referer)
                     hooks.afterDownload()
                 } else {
@@ -508,7 +531,8 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         scope.launch { snackbar.showSnackbar(message, duration = SnackbarDuration.Long) }
     }
 
-    hooks.pageFinished = { url ->
+    hooks.pageFinished = pf@{ url ->
+        if (runner.isRunning || vm.state.value.recording) return@pf
         if (pilot.isRunning) {
             injectStep()
         } else {
@@ -539,7 +563,9 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
             autoStopped("Couldn't find “${step.label}” on this page — do it yourself once and Halo will learn the new way.")
         }
     }
+    hooks.recording = { vm.state.value.recording }
     hooks.afterDownload = {
+        runner.onDownload()
         val wasRunning = pilot.isRunning
         val learned = pilot.onDownload()
         if (wasRunning) {
@@ -585,8 +611,35 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         }
     }
 
-    LaunchedEffect(active) {
-        if (active) webView.onResume() else webView.onPause()
+    val flowActive = flowStatus?.finished == false
+    LaunchedEffect(active, flowActive) {
+        if (active || flowActive) webView.onResume() else webView.onPause()
+        webView.keepScreenOn = flowActive
+    }
+
+    // Let flows drive this browser.
+    DisposableEffect(Unit) {
+        runner.attach(object : FlowHost {
+            override val currentUrl: String? get() = webView.url
+            override fun loadUrl(url: String) {
+                onStartPage = false
+                address = url
+                webView.loadUrl(url)
+            }
+            override fun goBack() { if (webView.canGoBack()) webView.goBack() }
+            override fun runScript(js: String) = webView.evaluateJavascript("$flowScript;$js", null)
+            override fun pageHtml(callback: (String) -> Unit) {
+                webView.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { r ->
+                    callback(runCatching { JSONTokener(r).nextValue() as? String }.getOrNull().orEmpty())
+                }
+            }
+        })
+        onDispose { runner.attach(null) }
+    }
+
+    // Turn recording on/off in the current page.
+    LaunchedEffect(state.recording) {
+        webView.evaluateJavascript("$flowScript;window.__haloRecOn=${state.recording};", null)
     }
 
     BackHandler(enabled = active && !state.showResults) {
@@ -606,6 +659,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         editing = false
         val target = browserTarget(text)
         if (target.isNotBlank()) {
+            if (state.recording) vm.recordOpen(target)
             onStartPage = false
             address = target
             webView.loadUrl(target)
@@ -652,6 +706,11 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = { go(address) }),
                         )
+                        if (!state.recording) {
+                            IconButton(onClick = { vm.startRecording(webView.url) }) {
+                                Icon(Icons.Rounded.FiberManualRecord, "Record a flow", tint = Red)
+                            }
+                        }
                         if (loading < 1f && !onStartPage) {
                             IconButton(onClick = { webView.stopLoading() }) { Icon(Icons.Rounded.Close, "Stop") }
                         } else {
@@ -662,6 +721,38 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                     }
                     if (loading < 1f && !onStartPage) {
                         LinearProgressIndicator(progress = { loading }, modifier = Modifier.fillMaxWidth().height(2.dp))
+                    }
+                    if (state.recording) {
+                        Banner(color = Red) {
+                            Icon(Icons.Rounded.FiberManualRecord, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Recording · ${state.recordedSteps} step${if (state.recordedSteps == 1) "" else "s"} — do it once",
+                                color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = vm::cancelRecording) { Text("Cancel", color = Color.White) }
+                            TextButton(onClick = vm::stopRecording) { Text("Done", color = Color.White, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    flowStatus?.let { st ->
+                        Banner(color = if (st.finished) Color(0xFF1C1C1E) else Blue) {
+                            if (!st.finished) {
+                                CircularProgressIndicator(Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    st.flowName + if (st.rows > 1) " · row ${st.row}/${st.rows}" else "",
+                                    color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    if (st.finished) "${st.step} · ${st.okRows} done, ${st.failedRows} failed, ${st.downloads} downloads" else st.step,
+                                    color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (st.finished) TextButton(onClick = runner::dismiss) { Text("Close", color = Color.White) }
+                            else TextButton(onClick = runner::stop) { Text("Stop", color = Color.White, fontWeight = FontWeight.Bold) }
+                        }
                     }
                 }
             }
@@ -942,4 +1033,15 @@ private class BrowserHooks {
     var autoDone: (Int) -> Unit = {}
     var autoMissing: (Int) -> Unit = {}
     var afterDownload: () -> Unit = {}
+    var recording: () -> Boolean = { false }
+}
+
+
+@Composable
+private fun Banner(color: Color, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(color).padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
 }

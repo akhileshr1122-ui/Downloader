@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -64,6 +65,7 @@ fun DownloaderApp(vm: MainViewModel) {
             bottomBar = {
                 NavigationBar {
                     val colors = NavigationBarItemDefaults.colors(indicatorColor = Grouped)
+                    // 5 tabs: keep labels short
                     NavigationBarItem(
                         selected = state.tab == Tab.FIND,
                         onClick = { vm.setTab(Tab.FIND) },
@@ -79,6 +81,13 @@ fun DownloaderApp(vm: MainViewModel) {
                         colors = colors,
                     )
                     NavigationBarItem(
+                        selected = state.tab == Tab.AUTOMATE,
+                        onClick = { vm.setTab(Tab.AUTOMATE) },
+                        icon = { Icon(Icons.Rounded.SmartToy, null) },
+                        label = { Text("Automate") },
+                        colors = colors,
+                    )
+                    NavigationBarItem(
                         selected = state.tab == Tab.DOWNLOADS,
                         onClick = { vm.setTab(Tab.DOWNLOADS) },
                         icon = {
@@ -89,7 +98,7 @@ fun DownloaderApp(vm: MainViewModel) {
                                 }
                             }) { Icon(Icons.Rounded.Download, null) }
                         },
-                        label = { Text("Downloads") },
+                        label = { Text("Files") },
                         colors = colors,
                     )
                     NavigationBarItem(
@@ -112,6 +121,7 @@ fun DownloaderApp(vm: MainViewModel) {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                         when (state.tab) {
                             Tab.FIND -> HomeScreen(state, vm)
+                            Tab.AUTOMATE -> AutomateScreen(state, vm)
                             Tab.DOWNLOADS -> DownloadsScreen(vm)
                             Tab.PROTECT -> ProtectScreen(vm)
                             Tab.BROWSER -> Unit

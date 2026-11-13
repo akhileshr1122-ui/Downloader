@@ -1,0 +1,286 @@
+// Halo Automate: records your actions on a page and performs flow steps.
+// __BRIDGE__ and __TOKEN__ are filled in by the app.
+(function () {
+  if (window.__haloFlow) return;
+  var B = window.__BRIDGE__;
+  var T = '__TOKEN__';
+  if (!B) return;
+
+  // ---------- Describing elements ----------
+  function norm(t) { return (t || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80); }
+  function gen(t) { return norm(t).replace(/\d+/g, '#'); }
+  function shape(h) {
+    if (!h) return '';
+    try { var u = new URL(h, location.href); h = u.origin + u.pathname; } catch (e) { h = h.split('?')[0]; }
+    return h.replace(/\d+/g, '#');
+  }
+  function text(el) {
+    return norm(el.innerText || el.value && el.type !== 'text' && el.value || el.getAttribute('aria-label') || el.title || el.getAttribute('alt') || '');
+  }
+  function labelFor(el) {
+    if (el.id) {
+      var l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (l) return norm(l.innerText);
+    }
+    var p = el.closest('label');
+    return p ? norm(p.innerText) : '';
+  }
+  function classes(el) {
+    return String(el.className || '').split(/\s+/).filter(function (c) {
+      return c && c.length < 40 && !/\d{4,}/.test(c) && c.indexOf('halo') < 0;
+    });
+  }
+  function sig(el) {
+    var tag = el.tagName.toLowerCase();
+    var isField = /^(input|textarea|select)$/.test(tag) || el.isContentEditable;
+    return {
+      tag: tag,
+      type: (el.getAttribute('type') || '').toLowerCase(),
+      text: isField ? '' : text(el),
+      label: isField ? labelFor(el) : '',
+      placeholder: norm(el.getAttribute('placeholder') || ''),
+      id: /\d{4,}/.test(el.id || '') ? '' : (el.id || ''),
+      name: el.getAttribute('name') || '',
+      cls: classes(el).slice(0, 6).join(' '),
+      href: tag === 'a' ? shape(el.getAttribute('href')) : '',
+      role: el.getAttribute('role') || ''
+    };
+  }
+
+  function visible(el) {
+    var r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    var cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
+  }
+  function enabled(el) {
+    return !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !/\bdisabled\b/i.test(String(el.className || ''));
+  }
+
+  // How well an element matches the exact thing you tapped.
+  function score(el, s) {
+    var sc = 0, t = text(el);
+    if (s.text) {
+      if (t === s.text) sc += 6;
+      else if (gen(t) === gen(s.text)) sc += 4;
+      else if (t && t.length > 2 && (t.indexOf(s.text) >= 0 || s.text.indexOf(t) >= 0)) sc += 2;
+    }
+    if (s.id && el.id === s.id) sc += 5;
+    if (s.name && el.getAttribute('name') === s.name) sc += 4;
+    if (s.placeholder && norm(el.getAttribute('placeholder')) === s.placeholder) sc += 4;
+    if (s.label && labelFor(el) === s.label) sc += 4;
+    if (s.type && (el.getAttribute('type') || '').toLowerCase() === s.type) sc += 1;
+    if (s.cls) {
+      var mine = classes(el);
+      s.cls.split(' ').forEach(function (c) { if (c && mine.indexOf(c) >= 0) sc += 1; });
+    }
+    if (s.href && shape(el.getAttribute('href')) === s.href) sc += 3;
+    if (el.tagName.toLowerCase() === s.tag) sc += 1;
+    return sc;
+  }
+
+  // How much an element is "the same kind of thing" — for "every one like this" and link loops.
+  function similar(el, s) {
+    if (el.tagName.toLowerCase() !== s.tag) return 0;
+    var sc = 1;
+    if (s.cls) {
+      var want = s.cls.split(' ').filter(Boolean), mine = classes(el), hit = 0;
+      want.forEach(function (c) { if (mine.indexOf(c) >= 0) hit++; });
+      if (want.length && hit * 2 >= want.length) sc += 2;
+    }
+    if (s.type && (el.getAttribute('type') || '').toLowerCase() === s.type) sc += 2;
+    if (s.name && el.getAttribute('name') === s.name) sc += 2;
+    if (s.role && el.getAttribute('role') === s.role) sc += 1;
+    if (s.href) {
+      var h = shape(el.getAttribute('href'));
+      if (h === s.href) sc += 3;
+      else {
+        var a = s.href.split('/').slice(0, 4).join('/'), b = h.split('/').slice(0, 4).join('/');
+        if (a && a === b) sc += 1;
+      }
+    }
+    if (s.text && gen(text(el)) === gen(s.text)) sc += 2;
+    return sc;
+  }
+
+  function candidates(s) {
+    var sel = s.tag || 'a,button';
+    if (/^(a|button|div|span|li|img)$/.test(sel)) sel += ',[role=button],input[type=button],input[type=submit]';
+    return Array.prototype.slice.call(document.querySelectorAll(sel)).filter(function (el) {
+      return !(el.classList && el.classList.contains('halo-dl'));
+    });
+  }
+  function best(s) {
+    var b = null, bs = 0;
+    candidates(s).forEach(function (el) {
+      if (!visible(el)) return;
+      var sc = score(el, s);
+      if (sc > bs) { bs = sc; b = el; }
+    });
+    var need = (s.text || s.id || s.name || s.placeholder || s.label) ? 5 : 3;
+    return bs >= need ? b : null;
+  }
+  function allLike(s) {
+    return candidates(s).filter(function (el) { return visible(el) && similar(el, s) >= 3; });
+  }
+
+  // ---------- Doing things ----------
+  function realClick(el) {
+    el.scrollIntoView({ block: 'center' });
+    el.style.outline = '3px solid #007AFF';
+    el.style.outlineOffset = '2px';
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function (t) {
+      try { el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); } catch (x) {}
+    });
+    el.click();
+    setTimeout(function () { el.style.outline = ''; }, 800);
+  }
+  function setValue(el, v) {
+    el.focus();
+    if (el.isContentEditable) {
+      el.innerText = v;
+    } else {
+      var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(el, v); // works with React/Vue controlled inputs
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+  }
+  function choose(el, v) {
+    var want = norm(v), opts = el.options || [];
+    for (var i = 0; i < opts.length; i++) {
+      if (norm(opts[i].text) === want || norm(opts[i].value) === want) {
+        el.selectedIndex = i;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function done(id, ok, data) {
+    try { B.flowResult(T, id, !!ok, data == null ? '' : String(data)); } catch (e) {}
+  }
+
+  // Waits until fn() returns something truthy, or gives up after ms.
+  function waitUntil(fn, ms, cb) {
+    var start = Date.now();
+    (function tick() {
+      var r = null;
+      try { r = fn(); } catch (e) {}
+      if (r) return cb(r);
+      if (Date.now() - start > ms) return cb(null);
+      setTimeout(tick, 400);
+    })();
+  }
+
+  function run(cmd) {
+    var s = cmd.sig || {};
+    switch (cmd.op) {
+      case 'click':
+        waitUntil(function () { var el = best(s); return el && enabled(el) ? el : null; }, cmd.wait, function (el) {
+          if (!el) return done(cmd.id, false, 'not found');
+          done(cmd.id, true, '');
+          setTimeout(function () { realClick(el); }, 60);
+        });
+        break;
+
+      case 'clickAll':
+        waitUntil(function () { var l = allLike(s); return l.length ? l : null; }, cmd.wait, function (list) {
+          if (!list) return done(cmd.id, false, 'none found');
+          var i = 0, n = 0;
+          (function next() {
+            if (i >= list.length) return done(cmd.id, true, n);
+            var el = list[i++];
+            var isBox = el.tagName === 'INPUT' && /checkbox|radio/i.test(el.type);
+            if (enabled(el) && !(isBox && el.checked)) { realClick(el); n++; }
+            setTimeout(next, cmd.delay || 350);
+          })();
+        });
+        break;
+
+      case 'type':
+        waitUntil(function () { return best(s); }, cmd.wait, function (el) {
+          if (!el) return done(cmd.id, false, 'field not found');
+          setValue(el, cmd.value || '');
+          done(cmd.id, true, '');
+        });
+        break;
+
+      case 'select':
+        waitUntil(function () { return best(s); }, cmd.wait, function (el) {
+          if (!el) return done(cmd.id, false, 'list not found');
+          if (el.tagName === 'SELECT') done(cmd.id, choose(el, cmd.value || ''), '');
+          else { realClick(el); done(cmd.id, true, ''); }
+        });
+        break;
+
+      case 'waitFor':
+        waitUntil(function () { return best(s); }, cmd.wait, function (el) { done(cmd.id, !!el, ''); });
+        break;
+
+      case 'exists':
+        var el = best(s);
+        done(cmd.id, true, el && enabled(el) ? '1' : '0');
+        break;
+
+      case 'links':
+        waitUntil(function () { var l = allLike(s); return l.length ? l : null; }, cmd.wait, function (list) {
+          var seen = {}, out = [];
+          (list || []).forEach(function (a) {
+            var h = a.href;
+            if (h && /^https?:/i.test(h) && !seen[h] && h.split('#')[0] !== location.href.split('#')[0]) { seen[h] = 1; out.push(h); }
+          });
+          done(cmd.id, out.length > 0, JSON.stringify(out));
+        });
+        break;
+
+      default:
+        done(cmd.id, false, 'unknown step');
+    }
+  }
+
+  // ---------- Recording ----------
+  function rec(o) {
+    if (!window.__haloRecOn) return;
+    o.url = location.href;
+    try { B.flowRecord(T, JSON.stringify(o)); } catch (e) {}
+  }
+  function actionable(el) {
+    if (!el || !el.closest) return null;
+    var a = el.closest('a,button,input,select,textarea,[role=button],[role=checkbox],[role=tab],[role=option],[role=menuitem],[onclick],label,summary');
+    if (a) return a;
+    var cur = el;
+    for (var d = 0; cur && d < 3; d++, cur = cur.parentElement) {
+      if (getComputedStyle(cur).cursor === 'pointer') return cur;
+    }
+    return null;
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.isTrusted) return;
+    var el = actionable(e.target);
+    if (!el || (el.classList && el.classList.contains('halo-dl'))) return;
+    var tag = el.tagName;
+    // Clicking into a text box is not a step; typing into it is.
+    if (tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && !/^(checkbox|radio|button|submit|image|reset|file)$/i.test(el.type))) return;
+    if (tag === 'LABEL' && el.control) el = el.control;
+    rec({ kind: 'click', sig: sig(el) });
+  }, true);
+  document.addEventListener('change', function (e) {
+    if (!e.isTrusted) return;
+    var el = e.target;
+    if (!el || !el.tagName) return;
+    if (el.tagName === 'SELECT') {
+      var o = el.options[el.selectedIndex];
+      rec({ kind: 'select', sig: sig(el), value: o ? o.text.trim() : '' });
+    } else if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|hidden)$/i.test(el.type))) {
+      var pw = (el.type || '').toLowerCase() === 'password';
+      rec({ kind: 'type', sig: sig(el), value: pw ? '' : el.value, secret: pw });
+    }
+  }, true);
+
+  window.__haloFlow = { run: run };
+})();

@@ -1,0 +1,173 @@
+package com.haloapps.downloader.automate
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+enum class StepType(val title: String) {
+    OPEN("Open page"),
+    CLICK("Tap"),
+    CLICK_ALL("Tap every one like"),
+    TYPE("Type"),
+    SELECT("Choose"),
+    WAIT_FOR("Wait for"),
+    WAIT("Wait"),
+    DOWNLOAD_ALL("Download everything on the page"),
+    FOR_EACH_LINK("For each link like"),
+    REPEAT_NEXT("Repeat on every page — next button"),
+    END_LOOP("End of loop"),
+    BACK("Go back"),
+}
+
+/**
+ * One step of a flow.
+ * - [sig]: how to recognise the element (text, id, classes, link shape…), recorded from your tap.
+ * - [value]: URL for OPEN, text for TYPE/SELECT (may contain {{column}}), seconds for WAIT,
+ *   file kinds for DOWNLOAD_ALL ("ALL" or e.g. "VIDEO,DOCUMENT").
+ */
+data class FlowStep(
+    val id: String = UUID.randomUUID().toString(),
+    val type: StepType,
+    val sig: JSONObject? = null,
+    val value: String = "",
+    val optional: Boolean = false,
+    /** Never stored for password fields; the user fills it in the editor. */
+    val secret: Boolean = false,
+) {
+    val target: String
+        get() = sig?.optString("text")?.takeIf { it.isNotBlank() }?.let { "“${it.take(40)}”" }
+            ?: sig?.optString("placeholder")?.takeIf { it.isNotBlank() }?.let { "“${it.take(40)}”" }
+            ?: sig?.optString("name")?.takeIf { it.isNotBlank() }?.let { "the ${it.take(30)} field" }
+            ?: sig?.optString("tag")?.let { tagName(it) } ?: ""
+
+    val description: String
+        get() = when (type) {
+            StepType.OPEN -> "Open ${value.ifBlank { "page" }}"
+            StepType.CLICK -> "Tap $target"
+            StepType.CLICK_ALL -> "Tap every $target on the page"
+            StepType.TYPE -> "Type ${if (secret) "••••••" else "“$value”"} into $target"
+            StepType.SELECT -> "Choose “$value” in $target"
+            StepType.WAIT_FOR -> "Wait until $target appears"
+            StepType.WAIT -> "Wait ${value.ifBlank { "3" }} seconds"
+            StepType.DOWNLOAD_ALL -> "Download every ${kindsLabel(value)} on the page"
+            StepType.FOR_EACH_LINK -> "For each link like $target, open it and…"
+            StepType.REPEAT_NEXT -> "Then tap $target and repeat on each page"
+            StepType.END_LOOP -> "…then go back to the list"
+            StepType.BACK -> "Go back"
+        }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("type", type.name).put("sig", sig).put("value", value)
+        .put("optional", optional).put("secret", secret)
+
+    companion object {
+        fun fromJson(o: JSONObject) = FlowStep(
+            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+            type = runCatching { StepType.valueOf(o.getString("type")) }.getOrDefault(StepType.CLICK),
+            sig = o.optJSONObject("sig"),
+            value = o.optString("value"),
+            optional = o.optBoolean("optional"),
+            secret = o.optBoolean("secret"),
+        )
+
+        private fun tagName(tag: String) = when (tag) {
+            "a" -> "the link"
+            "button" -> "the button"
+            "input" -> "the field"
+            "select" -> "the list"
+            "textarea" -> "the text box"
+            else -> "the element"
+        }
+
+        fun kindsLabel(v: String) = if (v.isBlank() || v == "ALL") "file" else
+            v.split(',').joinToString("/") { it.trim().lowercase() }
+    }
+}
+
+/** The list a flow runs over: one row per run. Columns become {{name}} placeholders. */
+data class FlowInput(val columns: List<String>, val rows: List<Map<String, String>>) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("columns", JSONArray(columns))
+        .put("rows", JSONArray().apply { rows.forEach { r -> put(JSONObject(r as Map<*, *>)) } })
+
+    companion object {
+        val EMPTY = FlowInput(emptyList(), emptyList())
+
+        fun fromJson(o: JSONObject?): FlowInput {
+            if (o == null) return EMPTY
+            val cols = o.optJSONArray("columns")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+            val rows = o.optJSONArray("rows")?.let { a ->
+                (0 until a.length()).map { i ->
+                    val r = a.getJSONObject(i)
+                    cols.associateWith { c -> r.optString(c) }
+                }
+            }.orEmpty()
+            return FlowInput(cols, rows)
+        }
+    }
+}
+
+data class Flow(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val steps: List<FlowStep>,
+    val input: FlowInput = FlowInput.EMPTY,
+    /** If a step fails: true = skip to the next row, false = stop the whole run. */
+    val skipFailedRows: Boolean = true,
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    val usedColumns: Set<String>
+        get() = steps.flatMap { Regex("\\{\\{\\s*([^}]+?)\\s*\\}\\}").findAll(it.value).map { m -> m.groupValues[1] }.toList() }.toSet()
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("name", name).put("skip", skipFailedRows).put("at", updatedAt)
+        .put("input", input.toJson())
+        .put("steps", JSONArray().apply { steps.forEach { put(it.toJson()) } })
+
+    companion object {
+        fun fromJson(o: JSONObject) = Flow(
+            id = o.optString("id"),
+            name = o.optString("name", "Flow"),
+            steps = o.optJSONArray("steps")?.let { a -> (0 until a.length()).map { FlowStep.fromJson(a.getJSONObject(it)) } }.orEmpty(),
+            input = FlowInput.fromJson(o.optJSONObject("input")),
+            skipFailedRows = o.optBoolean("skip", true),
+            updatedAt = o.optLong("at"),
+        )
+    }
+}
+
+/** Saved flows. */
+class FlowStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("flows", Context.MODE_PRIVATE)
+    private val _flows = MutableStateFlow(load())
+    val flows = _flows.asStateFlow()
+
+    fun get(id: String): Flow? = _flows.value.firstOrNull { it.id == id }
+
+    fun save(flow: Flow) {
+        val f = flow.copy(updatedAt = System.currentTimeMillis())
+        persist(listOf(f) + _flows.value.filter { it.id != f.id })
+    }
+
+    fun delete(id: String) = persist(_flows.value.filter { it.id != id })
+
+    private fun load(): List<Flow> {
+        val arr = runCatching { JSONArray(prefs.getString("flows", "[]")) }.getOrDefault(JSONArray())
+        return (0 until arr.length()).mapNotNull { runCatching { Flow.fromJson(arr.getJSONObject(it)) }.getOrNull() }
+    }
+
+    private fun persist(list: List<Flow>) {
+        _flows.value = list.sortedByDescending { it.updatedAt }
+        prefs.edit().putString("flows", JSONArray().apply { list.forEach { put(it.toJson()) } }.toString()).apply()
+    }
+}
+
+/** Replaces {{column}} with the row's value. */
+fun fillTemplate(text: String, row: Map<String, String>): String =
+    Regex("\\{\\{\\s*([^}]+?)\\s*\\}\\}").replace(text) { m ->
+        val key = m.groupValues[1]
+        row[key] ?: row.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value ?: ""
+    }

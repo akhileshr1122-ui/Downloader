@@ -17,6 +17,11 @@ import com.haloapps.downloader.data.extractUrl
 import com.haloapps.downloader.data.hostOf
 import com.haloapps.downloader.data.browserTarget
 import com.haloapps.downloader.data.normalizeUrl
+import com.haloapps.downloader.automate.Flow
+import com.haloapps.downloader.automate.FlowRunner
+import com.haloapps.downloader.automate.FlowStep
+import com.haloapps.downloader.automate.FlowStore
+import com.haloapps.downloader.automate.StepType
 import com.haloapps.downloader.security.AppReport
 import com.haloapps.downloader.security.CleanedFile
 import com.haloapps.downloader.security.DeviceScanResult
@@ -38,7 +43,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
-enum class Tab { FIND, BROWSER, DOWNLOADS, PROTECT }
+enum class Tab { FIND, BROWSER, AUTOMATE, DOWNLOADS, PROTECT }
 
 data class UiState(
     val url: String = "",
@@ -47,6 +52,11 @@ data class UiState(
     val browserUrl: String = "",
     /** Bumped every time something asks the browser to load [browserUrl]. */
     val browserNav: Int = 0,
+    /** Automate: recording a new flow in the browser, and how many steps so far. */
+    val recording: Boolean = false,
+    val recordedSteps: Int = 0,
+    /** Automate: open this flow in the editor. */
+    val openFlowId: String? = null,
     val scanning: Boolean = false,
     val progress: String = "",
     val error: String? = null,
@@ -100,6 +110,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val downloader = Downloader(app)
     val protection = Protection(app)
     val autopilot = AutoPilot(app)
+    val flowStore = FlowStore(app)
+    val flowRunner = FlowRunner(viewModelScope) { html, url, kinds -> downloadAllOnPage(html, url, kinds) }
+    private val recorded = mutableListOf<FlowStep>()
 
     val userAgent: String by lazy {
         runCatching { WebSettings.getDefaultUserAgent(app) }.getOrNull()
@@ -123,6 +136,86 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val downloads = _downloads.asStateFlow()
 
     private var scanJob: Job? = null
+
+    // ---------- Automate ----------
+
+    fun startRecording(currentUrl: String?) {
+        recorded.clear()
+        currentUrl?.takeIf { it.startsWith("http") }?.let { recorded += FlowStep(type = StepType.OPEN, value = it) }
+        _state.update { it.copy(recording = true, recordedSteps = recorded.size, tab = Tab.BROWSER) }
+        toast("Recording — do it once, then tap Done")
+    }
+
+    fun recordOpen(url: String) {
+        if (!_state.value.recording) return
+        recorded += FlowStep(type = StepType.OPEN, value = url)
+        _state.update { it.copy(recordedSteps = recorded.size) }
+    }
+
+    /** An action the page script saw you do while recording. */
+    fun recordEvent(json: String) {
+        if (!_state.value.recording) return
+        val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
+        val sig = o.optJSONObject("sig") ?: return
+        val last = recorded.lastOrNull()
+        when (o.optString("kind")) {
+            "click" -> {
+                if (last != null && last.type == StepType.CLICK && last.sig.toString() == sig.toString()) return
+                if (recorded.isEmpty()) recorded += FlowStep(type = StepType.OPEN, value = o.optString("url"))
+                recorded += FlowStep(type = StepType.CLICK, sig = sig)
+            }
+            "type" -> {
+                val step = FlowStep(type = StepType.TYPE, sig = sig, value = o.optString("value"), secret = o.optBoolean("secret"))
+                if (last != null && last.type == StepType.TYPE && last.sig.toString() == sig.toString()) recorded[recorded.lastIndex] = step
+                else recorded += step
+            }
+            "select" -> recorded += FlowStep(type = StepType.SELECT, sig = sig, value = o.optString("value"))
+        }
+        _state.update { it.copy(recordedSteps = recorded.size) }
+    }
+
+    fun stopRecording() {
+        val steps = recorded.toList()
+        recorded.clear()
+        if (steps.isEmpty()) {
+            _state.update { it.copy(recording = false, recordedSteps = 0) }
+            toast("Nothing was recorded")
+            return
+        }
+        val site = steps.firstOrNull { it.type == StepType.OPEN }?.value?.let { hostOf(it) }.orEmpty()
+        val name = (if (site.isNotBlank()) "$site · " else "") +
+            java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date())
+        val flow = Flow(name = name, steps = steps)
+        flowStore.save(flow)
+        _state.update { it.copy(recording = false, recordedSteps = 0, tab = Tab.AUTOMATE, openFlowId = flow.id) }
+    }
+
+    fun cancelRecording() {
+        recorded.clear()
+        _state.update { it.copy(recording = false, recordedSteps = 0) }
+    }
+
+    fun consumeOpenFlow() = _state.update { it.copy(openFlowId = null) }
+
+    fun saveFlow(flow: Flow) = flowStore.save(flow)
+    fun deleteFlow(id: String) = flowStore.delete(id)
+
+    fun runFlow(id: String) {
+        val flow = flowStore.get(id) ?: return
+        if (flow.steps.isEmpty()) return toast("This flow has no steps")
+        if (flowRunner.isRunning) return toast("Another flow is running")
+        _state.update { it.copy(tab = Tab.BROWSER, showResults = false) }
+        flowRunner.start(flow)
+    }
+
+    private suspend fun downloadAllOnPage(html: String, url: String, kinds: String): Int = withContext(Dispatchers.Default) {
+        val wanted = kinds.split(',').map { it.trim().uppercase() }.filter { it.isNotEmpty() && it != "ALL" }.toSet()
+        val items = com.haloapps.downloader.data.LinkExtractor.extract(html, url).links.filter { item ->
+            item.category != Category.PAGE && item.category != Category.LINK &&
+                (wanted.isEmpty() || item.category.name in wanted)
+        }
+        if (items.isEmpty()) 0 else withContext(Dispatchers.IO) { downloader.enqueue(items, folderFor(url), userAgent) }
+    }
 
     // ---------- Phone protection ----------
 

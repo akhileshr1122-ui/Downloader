@@ -71,6 +71,24 @@ If a site changes its layout, Halo stops and tells you. Do it once yourself and 
 
 Streaming players like YouTube and Netflix send video in small pieces, so they have no single file to save.
 
+## Automate tab (flows, like Power Automate for websites)
+
+Show Halo a task once, and it repeats it for every row in your list.
+
+1. **Record.** Tap ● in the browser, or *Record a new flow* on the Automate tab, and do the task normally: open a page, tap buttons, type into fields, pick from lists. Tap **Done**.
+2. **Tell it what to repeat.** In the editor, tap any step:
+   - **Tap every one like this.** Taps all 40, 100 or 200 matching buttons or checkboxes on the page.
+   - **Open every link like this, one by one.** Opens each similar link, including new ones it has never seen, and runs the steps that follow inside each one (up to *End of loop*).
+   - **This is the next-page button.** Repeats the steps on every page until there's no Next.
+   - **Edit / use a column.** Makes a typed value or link come from your list, for example `{{email}}`.
+   - **Optional.** Skips the step when it isn't on the page (cookie banners, one-off pop-ups).
+   - **Wait until it appears first**, and **Move up / down / Delete**.
+   - **Add a step:** *Download everything on the page* (all files, or just videos, documents and so on), *Wait*, *Go back*, *Open a link from my list*, *End of loop*.
+3. **Add your list.** Paste links, paste a table copied from Excel or Sheets, or import a **.xlsx / .csv** file. Column names become `{{name}}`. A column of links automatically becomes the page each row opens.
+4. **Run.** Halo works through each row. It waits for pages to load and for buttons to appear or become active (countdowns), types into React and Vue forms correctly, and accepts the downloads and download pop-ups the flow triggers. A banner shows the row and step, with **Stop**. The Automate tab keeps a log of what happened in each row. You can keep going past failed rows or stop at the first one.
+
+Password fields are never recorded; you type those into the flow editor, and they stay on the phone. The screen stays on while a flow runs.
+
 ## Phone antivirus (Protect tab)
 
 **Scan phone** checks three things:
