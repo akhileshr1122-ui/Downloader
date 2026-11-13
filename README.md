@@ -84,6 +84,9 @@ Show Halo a task once, and it repeats it for every row in your list.
    - **Optional.** Skips the step when it isn't on the page (cookie banners, one-off pop-ups).
    - **Wait until it appears first**, and **Move up / down / Delete**.
    - **Add a step:** *Download everything on the page* (all files, or just videos, documents and so on), *Wait*, *Go back*, *Open a link from my list*, *End of loop*.
+   - **Add a step → Open a website / Fill a box / Tap a button.** Point at the box or button on the page instead of re-recording. Each step shows a small picture of what it fills or taps.
+   - **Add a step → Repeat the steps above for more links.** Fill *link 1* once, then list the other links. Halo swaps link 1 for each one and repeats from the step you choose (usually the *Open* step).
+   - **Pop-ups.** If a step's button doesn't show up, Halo looks for a pop-up in the way and closes it (×, Close, No thanks, Skip…). For a specific pop-up, use *When a pop-up appears, tap its button*. Halo presses it whenever that pop-up shows up, at any moment. Taps you recorded inside a pop-up are optional by default, and you can turn them into this rule.
 3. **Add your list.** Paste links, paste a table copied from Excel or Sheets, or import a **.xlsx / .csv** file. Column names become `{{name}}`. A column of links automatically becomes the page each row opens.
 4. **Run.** Halo works through each row. It waits for pages to load and for buttons to appear or become active (countdowns), types into React and Vue forms correctly, and accepts the downloads and download pop-ups the flow triggers. A banner shows the row and step, with **Stop**. The Automate tab keeps a log of what happened in each row. You can keep going past failed rows or stop at the first one.
 

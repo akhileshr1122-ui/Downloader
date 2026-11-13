@@ -242,7 +242,17 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
                 @JavascriptInterface
                 fun flowRecord(t: String, json: String) {
-                    if (t == token) post { vm.recordEvent(json) }
+                    if (t != token) return
+                    post {
+                        val id = vm.recordEvent(json) ?: return@post
+                        hooks.thumb(json) { vm.setRecordedThumb(id, it) }
+                    }
+                }
+
+                @JavascriptInterface
+                fun flowPicked(t: String, json: String) {
+                    if (t != token) return
+                    post { hooks.thumb(json) { thumb -> vm.completePick(json, thumb) } }
                 }
 
                 @JavascriptInterface
@@ -341,7 +351,10 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 override fun onPageFinished(view: WebView, url: String) {
                     if (!url.startsWith("about:")) {
                         view.evaluateJavascript(script, null)
-                        view.evaluateJavascript("$flowScript;window.__haloRecOn=${hooks.recording()};", null)
+                        view.evaluateJavascript(
+                            "$flowScript;window.__haloRecOn=${hooks.recording()};window.__haloPick=${hooks.pickKind()?.let { "'$it'" } ?: "null"};",
+                            null,
+                        )
                         hooks.pageFinished(url)
                     }
                     runner.onPageFinished()
@@ -564,6 +577,8 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         }
     }
     hooks.recording = { vm.state.value.recording }
+    hooks.pickKind = { vm.state.value.pick?.kind?.name }
+    hooks.thumb = { json, done -> captureThumb(context, webView, json, done) }
     hooks.afterDownload = {
         runner.onDownload()
         val wasRunning = pilot.isRunning
@@ -640,6 +655,17 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     // Turn recording on/off in the current page.
     LaunchedEffect(state.recording) {
         webView.evaluateJavascript("$flowScript;window.__haloRecOn=${state.recording};", null)
+    }
+
+    // "Tap the box you mean": open the flow's page if nothing is open, and switch the page into pick mode.
+    LaunchedEffect(state.pick) {
+        val pick = state.pick
+        if (pick != null && onStartPage && pick.openUrl != null) {
+            onStartPage = false
+            address = pick.openUrl
+            webView.loadUrl(pick.openUrl)
+        }
+        webView.evaluateJavascript("$flowScript;window.__haloPick=${pick?.kind?.name?.let { "'$it'" } ?: "null"};", null)
     }
 
     BackHandler(enabled = active && !state.showResults) {
@@ -721,6 +747,12 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                     }
                     if (loading < 1f && !onStartPage) {
                         LinearProgressIndicator(progress = { loading }, modifier = Modifier.fillMaxWidth().height(2.dp))
+                    }
+                    state.pick?.let { pick ->
+                        Banner(color = Green) {
+                            Text(pick.prompt, color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                            TextButton(onClick = vm::cancelPick) { Text("Cancel", color = Color.White) }
+                        }
                     }
                     if (state.recording) {
                         Banner(color = Red) {
@@ -1034,6 +1066,9 @@ private class BrowserHooks {
     var autoMissing: (Int) -> Unit = {}
     var afterDownload: () -> Unit = {}
     var recording: () -> Boolean = { false }
+    /** Takes a small picture of the element described by the rect in [json]. */
+    var thumb: (json: String, done: (String) -> Unit) -> Unit = { _, done -> done("") }
+    var pickKind: () -> String? = { null }
 }
 
 
@@ -1044,4 +1079,43 @@ private fun Banner(color: Color, content: @Composable androidx.compose.foundatio
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
+}
+
+
+/**
+ * Takes a small picture of an element (rect in device pixels relative to the WebView, from the page
+ * script) so flow steps can show what the box/button looked like.
+ */
+private fun captureThumb(context: Context, webView: WebView, json: String, done: (String) -> Unit) {
+    val activity = context as? android.app.Activity ?: return done("")
+    val rect = runCatching { org.json.JSONObject(json).getJSONObject("rect") }.getOrNull() ?: return done("")
+    val loc = IntArray(2)
+    webView.getLocationInWindow(loc)
+    val pad = 12
+    val left = (loc[0] + rect.optDouble("x").toInt() - pad).coerceAtLeast(loc[0])
+    val top = (loc[1] + rect.optDouble("y").toInt() - pad).coerceAtLeast(loc[1])
+    val right = (loc[0] + (rect.optDouble("x") + rect.optDouble("w")).toInt() + pad).coerceAtMost(loc[0] + webView.width)
+    val bottom = (loc[1] + (rect.optDouble("y") + rect.optDouble("h")).toInt() + pad).coerceAtMost(loc[1] + webView.height)
+    if (right - left < 8 || bottom - top < 8) return done("")
+    val w = right - left
+    val h = (bottom - top).coerceAtMost(w * 2) // keep tall elements reasonable
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    try {
+        android.view.PixelCopy.request(
+            activity.window,
+            android.graphics.Rect(left, top, left + w, top + h),
+            bmp,
+            { result ->
+                if (result != android.view.PixelCopy.SUCCESS) return@request done("")
+                val scale = minOf(1f, 360f / w)
+                val small = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), true) else bmp
+                val out = java.io.ByteArrayOutputStream()
+                small.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                done(android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
+            },
+            android.os.Handler(android.os.Looper.getMainLooper()),
+        )
+    } catch (_: Exception) {
+        done("")
+    }
 }

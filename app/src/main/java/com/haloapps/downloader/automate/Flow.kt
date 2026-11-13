@@ -20,6 +20,23 @@ enum class StepType(val title: String) {
     REPEAT_NEXT("Repeat on every page — next button"),
     END_LOOP("End of loop"),
     BACK("Go back"),
+    /** Loops the steps from `start` up to here once for each item (link) in the list. */
+    REPEAT_LIST("Repeat the steps above for more links"),
+    /** Not a step in the sequence: a rule that runs whenever a pop-up shows up. */
+    ON_POPUP("When a pop-up appears"),
+}
+
+/** Settings of a REPEAT_LIST step, stored in its value. */
+data class RepeatSpec(val start: Int, val items: List<String>) {
+    fun encode(): String = JSONObject().put("start", start).put("items", JSONArray(items)).toString()
+
+    companion object {
+        fun decode(v: String): RepeatSpec = runCatching {
+            val o = JSONObject(v)
+            val a = o.optJSONArray("items") ?: JSONArray()
+            RepeatSpec(o.optInt("start"), (0 until a.length()).map { a.getString(it) }.filter { it.isNotBlank() })
+        }.getOrDefault(RepeatSpec(0, emptyList()))
+    }
 }
 
 /**
@@ -36,7 +53,12 @@ data class FlowStep(
     val optional: Boolean = false,
     /** Never stored for password fields; the user fills it in the editor. */
     val secret: Boolean = false,
+    /** Small JPEG (base64) of what the box/button looked like when recorded or picked. */
+    val thumb: String = "",
 ) {
+    /** Recorded inside a pop-up / dialog. */
+    val inPopup: Boolean get() = sig?.optBoolean("popup") == true
+
     val target: String
         get() = sig?.optString("text")?.takeIf { it.isNotBlank() }?.let { "“${it.take(40)}”" }
             ?: sig?.optString("placeholder")?.takeIf { it.isNotBlank() }?.let { "“${it.take(40)}”" }
@@ -45,10 +67,10 @@ data class FlowStep(
 
     val description: String
         get() = when (type) {
-            StepType.OPEN -> "Open ${value.ifBlank { "page" }}"
+            StepType.OPEN -> "Open ${friendlyValue(value).ifBlank { "page" }}"
             StepType.CLICK -> "Tap $target"
             StepType.CLICK_ALL -> "Tap every $target on the page"
-            StepType.TYPE -> "Type ${if (secret) "••••••" else "“$value”"} into $target"
+            StepType.TYPE -> "Type ${if (secret) "••••••" else "“${friendlyValue(value)}”"} into $target"
             StepType.SELECT -> "Choose “$value” in $target"
             StepType.WAIT_FOR -> "Wait until $target appears"
             StepType.WAIT -> "Wait ${value.ifBlank { "3" }} seconds"
@@ -57,11 +79,15 @@ data class FlowStep(
             StepType.REPEAT_NEXT -> "Then tap $target and repeat on each page"
             StepType.END_LOOP -> "…then go back to the list"
             StepType.BACK -> "Go back"
+            StepType.REPEAT_LIST -> RepeatSpec.decode(value).let { r ->
+                "Go back to step ${r.start + 1} and repeat for ${r.items.size} link${if (r.items.size == 1) "" else "s"}"
+            }
+            StepType.ON_POPUP -> if (sig == null) "Close any pop-up that gets in the way" else "Whenever a pop-up shows $target, tap it"
         }
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("type", type.name).put("sig", sig).put("value", value)
-        .put("optional", optional).put("secret", secret)
+        .put("optional", optional).put("secret", secret).put("thumb", thumb)
 
     companion object {
         fun fromJson(o: JSONObject) = FlowStep(
@@ -71,6 +97,7 @@ data class FlowStep(
             value = o.optString("value"),
             optional = o.optBoolean("optional"),
             secret = o.optBoolean("secret"),
+            thumb = o.optString("thumb"),
         )
 
         private fun tagName(tag: String) = when (tag) {
@@ -81,6 +108,9 @@ data class FlowStep(
             "textarea" -> "the text box"
             else -> "the element"
         }
+
+        fun friendlyValue(v: String) = v
+            .replace(Regex("\\{\\{\\s*(item|link)\\s*\\}\\}"), "each link from the list")
 
         fun kindsLabel(v: String) = if (v.isBlank() || v == "ALL") "file" else
             v.split(',').joinToString("/") { it.trim().lowercase() }

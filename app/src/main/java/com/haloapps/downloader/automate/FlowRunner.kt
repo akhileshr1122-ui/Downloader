@@ -53,6 +53,8 @@ class FlowRunner(
 ) {
     private var host: FlowHost? = null
     private var job: Job? = null
+    /** Pop-up rules for the current run, sent with every page action. */
+    private var rules = JSONArray()
     private val results = ConcurrentHashMap<String, CompletableDeferred<Pair<Boolean, String>>>()
     private val started = AtomicInteger()
     private val finished = AtomicInteger()
@@ -88,6 +90,9 @@ class FlowRunner(
     fun start(flow: Flow) {
         if (isRunning) return
         val rows = flow.input.rows.ifEmpty { listOf(emptyMap()) }
+        rules = JSONArray().apply {
+            flow.steps.filter { it.type == StepType.ON_POPUP && it.sig != null }.forEach { put(it.sig) }
+        }
         _status.value = RunStatus(flow.id, flow.name, 0, rows.size, "Starting…")
         job = scope.launch {
             // Wait for the browser to be ready.
@@ -101,7 +106,7 @@ class FlowRunner(
                 rows.forEachIndexed { i, row ->
                     _status.update { it?.copy(row = i + 1) }
                     try {
-                        execute(flow.steps, 0, flow.steps.size, row, i + 1)
+                        executeTop(flow, row, i + 1)
                         _status.update { it?.copy(okRows = it.okRows + 1) }
                         log(i + 1, "Row ${i + 1} done", true)
                     } catch (e: CancellationException) {
@@ -122,6 +127,37 @@ class FlowRunner(
     }
 
     // ---------- Engine ----------
+
+    /**
+     * Runs the whole flow for one row. If it has a "repeat the steps above for more links" step,
+     * the steps before the loop start run once, the loop body runs for each link ({{item}} / {{link}}),
+     * and the steps after it run once.
+     */
+    private suspend fun executeTop(flow: Flow, row: Map<String, String>, rowNo: Int) {
+        val steps = flow.steps
+        val r = steps.indexOfFirst { it.type == StepType.REPEAT_LIST }
+        if (r < 0) {
+            execute(steps, 0, steps.size, row, rowNo)
+            return
+        }
+        val spec = RepeatSpec.decode(steps[r].value)
+        val start = spec.start.coerceIn(0, r)
+        execute(steps, 0, start, row, rowNo)
+        val items = spec.items.ifEmpty { listOf("") }
+        items.forEachIndexed { i, item ->
+            _status.update { it?.copy(step = "Link ${i + 1}/${items.size}") }
+            try {
+                execute(steps, start, r, row + mapOf("item" to item, "link" to item), rowNo)
+                log(rowNo, "Link ${i + 1} done", true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log(rowNo, "Link ${i + 1} failed: ${e.message}", false)
+                if (!flow.skipFailedRows) throw e
+            }
+        }
+        execute(steps, r + 1, steps.size, row, rowNo)
+    }
 
     private suspend fun execute(steps: List<FlowStep>, from: Int, to: Int, row: Map<String, String>, rowNo: Int) {
         var pc = from
@@ -191,7 +227,7 @@ class FlowRunner(
                     }
                 }
 
-                StepType.END_LOOP -> Unit
+                StepType.END_LOOP, StepType.REPEAT_LIST, StepType.ON_POPUP -> Unit
                 StepType.BACK -> {
                     val before = finished.get()
                     host?.goBack()
@@ -229,6 +265,7 @@ class FlowRunner(
             .put("value", fillTemplate(step.value, row))
             .put("wait", waitMs)
             .put("delay", 350)
+            .put("rules", rules)
         val startedBefore = started.get()
         h.runScript("window.__haloFlow.run($cmd);")
         val result = withTimeoutOrNull(waitMs + if (op == "clickAll") 600_000 else 10_000) { deferred.await() }

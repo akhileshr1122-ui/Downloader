@@ -57,6 +57,10 @@ data class UiState(
     val recordedSteps: Int = 0,
     /** Automate: open this flow in the editor. */
     val openFlowId: String? = null,
+    /** Automate: waiting for you to tap a box/button on the page. */
+    val pick: PickRequest? = null,
+    /** Automate: after picking a box, ask what to type into it. */
+    val editStepId: String? = null,
     val scanning: Boolean = false,
     val progress: String = "",
     val error: String? = null,
@@ -78,6 +82,16 @@ data class UiState(
         (if (filter == null) item.category != Category.PAGE else item.category == filter) &&
             (query.isBlank() || item.fileName.contains(query, true) || item.label.contains(query, true) || item.url.contains(query, true))
     }
+}
+
+/** "Tap the box/button you mean" — adds a step to [flowId] at [insertAt]. */
+data class PickRequest(val flowId: String, val kind: StepType, val insertAt: Int, val openUrl: String?) {
+    val prompt: String
+        get() = when (kind) {
+            StepType.TYPE -> "Tap the box you want Halo to fill"
+            StepType.ON_POPUP -> "Open the pop-up, then tap the button Halo should press"
+            else -> "Tap the button or link Halo should tap"
+        }
 }
 
 data class DeviceUi(
@@ -153,26 +167,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** An action the page script saw you do while recording. */
-    fun recordEvent(json: String) {
-        if (!_state.value.recording) return
-        val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
-        val sig = o.optJSONObject("sig") ?: return
+    /** Returns the id of the recorded step, so a picture of the element can be attached. */
+    fun recordEvent(json: String): String? {
+        if (!_state.value.recording) return null
+        val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return null
+        val sig = o.optJSONObject("sig") ?: return null
         val last = recorded.lastOrNull()
-        when (o.optString("kind")) {
+        if (recorded.isEmpty()) recorded += FlowStep(type = StepType.OPEN, value = o.optString("url"))
+        val step = when (o.optString("kind")) {
             "click" -> {
-                if (last != null && last.type == StepType.CLICK && last.sig.toString() == sig.toString()) return
-                if (recorded.isEmpty()) recorded += FlowStep(type = StepType.OPEN, value = o.optString("url"))
-                recorded += FlowStep(type = StepType.CLICK, sig = sig)
+                if (last != null && last.type == StepType.CLICK && last.sig.toString() == sig.toString()) return null
+                // Taps inside pop-ups are optional: the pop-up may not show next time.
+                FlowStep(type = StepType.CLICK, sig = sig, optional = sig.optBoolean("popup")).also { recorded += it }
             }
             "type" -> {
-                val step = FlowStep(type = StepType.TYPE, sig = sig, value = o.optString("value"), secret = o.optBoolean("secret"))
-                if (last != null && last.type == StepType.TYPE && last.sig.toString() == sig.toString()) recorded[recorded.lastIndex] = step
-                else recorded += step
+                val st = FlowStep(type = StepType.TYPE, sig = sig, value = o.optString("value"), secret = o.optBoolean("secret"))
+                if (last != null && last.type == StepType.TYPE && last.sig.toString() == sig.toString()) recorded[recorded.lastIndex] = st
+                else recorded += st
+                st
             }
-            "select" -> recorded += FlowStep(type = StepType.SELECT, sig = sig, value = o.optString("value"))
+            "select" -> FlowStep(type = StepType.SELECT, sig = sig, value = o.optString("value")).also { recorded += it }
+            else -> return null
         }
         _state.update { it.copy(recordedSteps = recorded.size) }
+        return step.id
     }
+
+    fun setRecordedThumb(stepId: String, thumb: String) {
+        if (thumb.isBlank()) return
+        val i = recorded.indexOfFirst { it.id == stepId }
+        if (i >= 0) recorded[i] = recorded[i].copy(thumb = thumb)
+    }
+
+    // ---- Picking an element for a new step ----
+
+    fun startPick(flowId: String, kind: StepType, insertAt: Int) {
+        val flow = flowStore.get(flowId) ?: return
+        val firstRow = flow.input.rows.firstOrNull().orEmpty()
+        val firstItem = flow.steps.firstOrNull { it.type == StepType.REPEAT_LIST }
+            ?.let { com.haloapps.downloader.automate.RepeatSpec.decode(it.value).items.firstOrNull() }.orEmpty()
+        val open = flow.steps.firstOrNull { it.type == StepType.OPEN }?.value
+            ?.let { com.haloapps.downloader.automate.fillTemplate(it, firstRow + mapOf("item" to firstItem, "link" to firstItem)) }
+            ?.takeIf { it.startsWith("http") }
+        _state.update { it.copy(pick = PickRequest(flowId, kind, insertAt, open), tab = Tab.BROWSER, showResults = false) }
+    }
+
+    fun cancelPick() = _state.update { it.copy(pick = null) }
+
+    fun completePick(json: String, thumb: String) {
+        val req = _state.value.pick ?: return
+        val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
+        val sig = o.optJSONObject("sig") ?: return
+        val flow = flowStore.get(req.flowId) ?: return cancelPick()
+        val step = FlowStep(type = req.kind, sig = sig, thumb = thumb, optional = req.kind == StepType.CLICK && sig.optBoolean("popup"))
+        val steps = flow.steps.toMutableList().also { it.add(req.insertAt.coerceIn(0, it.size), step) }
+        flowStore.save(flow.copy(steps = steps))
+        _state.update {
+            it.copy(
+                pick = null,
+                tab = Tab.AUTOMATE,
+                openFlowId = req.flowId,
+                editStepId = if (req.kind == StepType.TYPE) step.id else null,
+            )
+        }
+    }
+
+    fun consumeEditStep() = _state.update { it.copy(editStepId = null) }
 
     fun stopRecording() {
         val steps = recorded.toList()

@@ -43,7 +43,8 @@
       name: el.getAttribute('name') || '',
       cls: classes(el).slice(0, 6).join(' '),
       href: tag === 'a' ? shape(el.getAttribute('href')) : '',
-      role: el.getAttribute('role') || ''
+      role: el.getAttribute('role') || '',
+      popup: !!overlayRoot(el)
     };
   }
 
@@ -55,6 +56,65 @@
   }
   function enabled(el) {
     return !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !/\bdisabled\b/i.test(String(el.className || ''));
+  }
+
+  // ---------- Pop-ups ----------
+  var POPUP_SEL = '[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],.modal,.popup,.overlay,' +
+    '[class*=modal],[class*=popup],[class*=Popup],[class*=Modal],[id*=popup],[id*=modal],[class*=lightbox],[class*=interstitial]';
+  function overlayRoot(el) {
+    if (!el || !el.closest) return null;
+    var p = el.closest(POPUP_SEL);
+    if (p) return p;
+    for (var cur = el; cur && cur !== document.body; cur = cur.parentElement) {
+      var cs = getComputedStyle(cur);
+      if ((cs.position === 'fixed' || cs.position === 'sticky') && (parseInt(cs.zIndex, 10) || 0) >= 10) return cur;
+    }
+    return null;
+  }
+  function rectOf(el) {
+    var r = el.getBoundingClientRect(), vv = window.visualViewport, dpr = window.devicePixelRatio || 1;
+    var sc = vv ? vv.scale : 1, ox = vv ? vv.offsetLeft : 0, oy = vv ? vv.offsetTop : 0;
+    return { x: (r.left - ox) * sc * dpr, y: (r.top - oy) * sc * dpr, w: r.width * sc * dpr, h: r.height * sc * dpr };
+  }
+  var CLOSE_TEXT = /^(×|✕|✖|x|close|close ad|no thanks|no, thanks|not now|skip|skip ad|later|maybe later|dismiss|got it|cancel|i understand|ok)$/i;
+  var lastRuleClick = new WeakMap();
+  // Taps buttons you taught Halo to tap whenever their pop-up appears.
+  function applyRules() {
+    var rules = window.__haloRules || [];
+    var hit = false;
+    rules.forEach(function (s) {
+      var el = best(s);
+      if (!el || !enabled(el)) return;
+      var t = lastRuleClick.get(el) || 0;
+      if (Date.now() - t < 2500) return;
+      lastRuleClick.set(el, Date.now());
+      realClick(el);
+      hit = true;
+    });
+    return hit;
+  }
+  // Closes whatever pop-up is in the way (used when a step can't find its button).
+  function dismissPopups() {
+    if (applyRules()) return true;
+    var roots = Array.prototype.slice.call(document.querySelectorAll(POPUP_SEL)).filter(visible);
+    var mid = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+    var r = overlayRoot(mid);
+    if (r && roots.indexOf(r) < 0) roots.push(r);
+    for (var i = 0; i < roots.length; i++) {
+      var cands = roots[i].querySelectorAll('button,a,[role=button],span,div,i,svg');
+      for (var j = 0; j < cands.length; j++) {
+        var c = cands[j];
+        if (!visible(c)) continue;
+        var label = (c.getAttribute('aria-label') || c.getAttribute('title') || '') + ' ' + String(c.className && c.className.baseVal != null ? c.className.baseVal : c.className || '');
+        if (CLOSE_TEXT.test(text(c)) || /\b(close|dismiss)\b/i.test(label)) {
+          realClick(c);
+          return true;
+        }
+      }
+    }
+    var dlg = document.querySelector('dialog[open]');
+    if (dlg && dlg.close) { dlg.close(); return true; }
+    return false;
   }
 
   // How well an element matches the exact thing you tapped.
@@ -167,18 +227,32 @@
 
   // Waits until fn() returns something truthy, or gives up after ms.
   function waitUntil(fn, ms, cb) {
-    var start = Date.now();
+    var start = Date.now(), lastDismiss = 0;
     (function tick() {
       var r = null;
       try { r = fn(); } catch (e) {}
       if (r) return cb(r);
       if (Date.now() - start > ms) return cb(null);
+      // Still not there after a moment? A random pop-up may be covering the page.
+      if (Date.now() - start > 2000 && Date.now() - lastDismiss > 2500) {
+        lastDismiss = Date.now();
+        try { dismissPopups(); } catch (e) {}
+      }
       setTimeout(tick, 400);
     })();
   }
 
+  // Keep watching for taught pop-ups the whole time a flow runs on this page.
+  function watch(rules) {
+    window.__haloRules = rules || [];
+    if (!window.__haloRuleTimer && window.__haloRules.length) {
+      window.__haloRuleTimer = setInterval(function () { try { applyRules(); } catch (e) {} }, 700);
+    }
+  }
+
   function run(cmd) {
     var s = cmd.sig || {};
+    watch(cmd.rules);
     switch (cmd.op) {
       case 'click':
         waitUntil(function () { var el = best(s); return el && enabled(el) ? el : null; }, cmd.wait, function (el) {
@@ -244,9 +318,10 @@
   }
 
   // ---------- Recording ----------
-  function rec(o) {
+  function rec(o, el) {
     if (!window.__haloRecOn) return;
     o.url = location.href;
+    if (el) { try { o.rect = rectOf(el); } catch (e) {} }
     try { B.flowRecord(T, JSON.stringify(o)); } catch (e) {}
   }
   function actionable(el) {
@@ -267,7 +342,7 @@
     // Clicking into a text box is not a step; typing into it is.
     if (tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && !/^(checkbox|radio|button|submit|image|reset|file)$/i.test(el.type))) return;
     if (tag === 'LABEL' && el.control) el = el.control;
-    rec({ kind: 'click', sig: sig(el) });
+    rec({ kind: 'click', sig: sig(el) }, el);
   }, true);
   document.addEventListener('change', function (e) {
     if (!e.isTrusted) return;
@@ -275,12 +350,49 @@
     if (!el || !el.tagName) return;
     if (el.tagName === 'SELECT') {
       var o = el.options[el.selectedIndex];
-      rec({ kind: 'select', sig: sig(el), value: o ? o.text.trim() : '' });
+      rec({ kind: 'select', sig: sig(el), value: o ? o.text.trim() : '' }, el);
     } else if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|hidden)$/i.test(el.type))) {
       var pw = (el.type || '').toLowerCase() === 'password';
-      rec({ kind: 'type', sig: sig(el), value: pw ? '' : el.value, secret: pw });
+      rec({ kind: 'type', sig: sig(el), value: pw ? '' : el.value, secret: pw }, el);
     }
   }, true);
 
-  window.__haloFlow = { run: run };
+  // ---------- Picking: "tap the box / button you mean" ----------
+  function pickTarget(el, kind) {
+    if (!el) return null;
+    if (kind === 'TYPE') {
+      var f = el.closest && el.closest('input,textarea,select,[contenteditable=true],[contenteditable=""]');
+      if (f) return f;
+      // Tapped a label or wrapper: find the field inside or next to it.
+      var inner = el.querySelector && el.querySelector('input,textarea,select');
+      if (inner) return inner;
+      if (el.tagName === 'LABEL' && el.control) return el.control;
+      return null;
+    }
+    return actionable(el) || el;
+  }
+  function onPick(e) {
+    var kind = window.__haloPick;
+    if (!kind || !e.isTrusted) return;
+    var el = pickTarget(e.target, kind);
+    if (!el) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    window.__haloPick = null;
+    el.style.outline = '3px solid #34C759';
+    el.style.outlineOffset = '2px';
+    setTimeout(function () { el.style.outline = ''; }, 1200);
+    try { B.flowPicked(T, JSON.stringify({ sig: sig(el), rect: rectOf(el), url: location.href })); } catch (x) {}
+  }
+  ['click', 'pointerdown', 'mousedown', 'touchstart'].forEach(function (t) {
+    document.addEventListener(t, function (e) {
+      if (!window.__haloPick) return;
+      if (t === 'click') onPick(e);
+      else if (e.isTrusted) { e.stopPropagation(); }
+    }, true);
+  });
+  document.addEventListener('focusin', function (e) {
+    if (window.__haloPick === 'TYPE' && e.isTrusted) onPick(e);
+  }, true);
+
+  window.__haloFlow = { run: run, watch: watch, dismiss: dismissPopups };
 })();

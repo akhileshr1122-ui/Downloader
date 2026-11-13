@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -67,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +81,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.haloapps.downloader.automate.Flow
 import com.haloapps.downloader.automate.FlowInput
 import com.haloapps.downloader.automate.FlowStep
+import com.haloapps.downloader.automate.RepeatSpec
 import com.haloapps.downloader.automate.RunStatus
 import com.haloapps.downloader.automate.StepType
 import com.haloapps.downloader.automate.TableImport
@@ -102,7 +105,7 @@ fun AutomateScreen(state: UiState, vm: MainViewModel) {
 
     val editing = editingId?.let { id -> flows.firstOrNull { it.id == id } }
     if (editing != null) {
-        FlowEditor(editing, vm, onClose = { editingId = null })
+        FlowEditor(editing, vm, state.editStepId, onClose = { editingId = null })
         return
     }
 
@@ -242,7 +245,7 @@ private fun SectionHeader(text: String, padded: Boolean = true) {
 // ---------------- Editor ----------------
 
 @Composable
-private fun FlowEditor(flow: Flow, vm: MainViewModel, onClose: () -> Unit) {
+private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -251,7 +254,18 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, onClose: () -> Unit) {
     var kindsFor by remember { mutableStateOf<Int?>(null) }
     var pasting by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var addMenu by remember { mutableStateOf(false) }
+    var addAt by remember { mutableStateOf<Int?>(null) }
+    var newOpenAt by remember { mutableStateOf<Int?>(null) }
+    var repeatAt by remember { mutableStateOf<Int?>(null) }
+
+    // Just picked a box on the page: ask what to type into it.
+    LaunchedEffect(editStepId) {
+        if (editStepId != null) {
+            val i = flow.steps.indexOfFirst { it.id == editStepId }
+            if (i >= 0) valueFor = i
+            vm.consumeEditStep()
+        }
+    }
 
     fun save(f: Flow) = vm.saveFlow(f)
     fun setSteps(steps: List<FlowStep>) = save(flow.copy(steps = steps))
@@ -411,33 +425,24 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, onClose: () -> Unit) {
                     }
                 },
                 onDelete = { setSteps(flow.steps.toMutableList().also { it.removeAt(i) }) },
+                onAddBelow = { addAt = i + 1 },
+                onEditRepeat = { repeatAt = i },
             )
         }
         item {
-            Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                OutlinedButton(onClick = { addMenu = true }, shape = RoundedCornerShape(12.dp)) {
-                    Icon(Icons.Rounded.Add, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add a step")
-                }
-                DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
-                    fun add(step: FlowStep) {
-                        setSteps(flow.steps + step)
-                        addMenu = false
-                    }
-                    DropdownMenuItem(text = { Text("Download everything on the page") }, onClick = { add(FlowStep(type = StepType.DOWNLOAD_ALL, value = "ALL")) })
-                    DropdownMenuItem(text = { Text("Open a link from my list") }, onClick = {
-                        add(FlowStep(type = StepType.OPEN, value = "{{${flow.input.columns.firstOrNull() ?: "url"}}}"))
-                    })
-                    DropdownMenuItem(text = { Text("Wait a few seconds") }, onClick = { add(FlowStep(type = StepType.WAIT, value = "3")) })
-                    DropdownMenuItem(text = { Text("Go back") }, onClick = { add(FlowStep(type = StepType.BACK)) })
-                    DropdownMenuItem(text = { Text("End of loop") }, onClick = { add(FlowStep(type = StepType.END_LOOP)) })
-                }
+            OutlinedButton(
+                onClick = { addAt = flow.steps.size },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Icon(Icons.Rounded.Add, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Add a step")
             }
         }
         item {
             Text(
-                "To add more taps, tap Record again in the browser, or record a fresh flow.",
+                "Tip: “Fill a box” and “Tap a button” let you point at things on the page — no need to record again.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -490,6 +495,50 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, onClose: () -> Unit) {
             )
         }
     }
+    addAt?.let { at ->
+        AddStepDialog(
+            hasList = flow.input.columns.isNotEmpty(),
+            onDismiss = { addAt = null },
+            onPick = { kind -> addAt = null; vm.startPick(flow.id, kind, at) },
+            onOpenSite = { addAt = null; newOpenAt = at },
+            onRepeat = { addAt = null; repeatAt = at },
+            onAdd = { step -> addAt = null; setSteps(flow.steps.toMutableList().also { it.add(at.coerceIn(0, it.size), step) }) },
+            listColumn = flow.input.columns.firstOrNull() ?: "url",
+        )
+    }
+    newOpenAt?.let { at ->
+        ValueDialog(
+            title = "Website to open",
+            initial = "https://",
+            columns = flow.input.columns,
+            secret = false,
+            numeric = false,
+            onDismiss = { newOpenAt = null },
+            onSave = { v ->
+                val url = com.haloapps.downloader.data.browserTarget(v).ifBlank { v }
+                setSteps(flow.steps.toMutableList().also { it.add(at.coerceIn(0, it.size), FlowStep(type = StepType.OPEN, value = url)) })
+                newOpenAt = null
+            },
+        )
+    }
+    repeatAt?.let { at ->
+        val existing = flow.steps.getOrNull(at)?.takeIf { it.type == StepType.REPEAT_LIST }
+        RepeatDialog(
+            steps = flow.steps,
+            at = at,
+            existing = existing,
+            onDismiss = { repeatAt = null },
+            onSave = { spec, swap ->
+                val s = flow.steps.toMutableList()
+                swap.forEach { idx -> s[idx] = s[idx].copy(value = "{{item}}") }
+                val step = (existing ?: FlowStep(type = StepType.REPEAT_LIST)).copy(value = spec.encode())
+                if (existing != null) s[at] = step else s.add(at.coerceIn(0, s.size), step)
+                setSteps(s)
+                repeatAt = null
+                vm.toast("Halo will repeat from step ${spec.start + 1} for ${spec.items.size} link${if (spec.items.size == 1) "" else "s"}")
+            },
+        )
+    }
     if (pasting) {
         PasteDialog(onDismiss = { pasting = false }, onSave = { text ->
             pasting = false
@@ -521,9 +570,17 @@ private fun StepRow(
     onWaitFirst: () -> Unit,
     onMove: (Int) -> Unit,
     onDelete: () -> Unit,
+    onAddBelow: () -> Unit,
+    onEditRepeat: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val isLoop = step.type == StepType.FOR_EACH_LINK || step.type == StepType.CLICK_ALL || step.type == StepType.REPEAT_NEXT
+    val thumb = remember(step.thumb) {
+        if (step.thumb.isBlank()) null else runCatching {
+            val bytes = android.util.Base64.decode(step.thumb, android.util.Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    val isLoop = step.type in setOf(StepType.FOR_EACH_LINK, StepType.CLICK_ALL, StepType.REPEAT_NEXT, StepType.REPEAT_LIST)
     Row(
         Modifier
             .fillMaxWidth()
@@ -548,6 +605,13 @@ private fun StepRow(
             if (tags.isNotEmpty()) {
                 Text(tags.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = if (step.secret && step.value.isBlank()) Red else MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (thumb != null) {
+                androidx.compose.foundation.Image(
+                    thumb, "What it looks like",
+                    modifier = Modifier.padding(top = 6.dp).heightIn(max = 64.dp).clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+            }
         }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Step options") }
@@ -559,13 +623,20 @@ private fun StepRow(
                         MenuItem("Tap every one like this on the page") { close(); onChange(step.copy(type = StepType.CLICK_ALL)) }
                         MenuItem("This is the next-page button — repeat on every page") { close(); onChange(step.copy(type = StepType.REPEAT_NEXT)) }
                         MenuItem("Wait until it appears first") { close(); onWaitFirst() }
+                        if (step.inPopup) {
+                            MenuItem("This pop-up shows up randomly — tap it whenever it appears") {
+                                close(); onChange(step.copy(type = StepType.ON_POPUP, optional = false))
+                            }
+                        }
                     }
+                    StepType.REPEAT_LIST -> MenuItem("Edit links / where to repeat from…") { close(); onEditRepeat() }
                     StepType.CLICK_ALL, StepType.REPEAT_NEXT, StepType.FOR_EACH_LINK -> MenuItem("Just tap it once") { close(); onUnloop() }
                     StepType.TYPE, StepType.OPEN, StepType.SELECT, StepType.WAIT, StepType.DOWNLOAD_ALL ->
                         MenuItem(if (step.type == StepType.DOWNLOAD_ALL) "Choose file types…" else "Edit / use a column…") { close(); onEditValue() }
                     else -> Unit
                 }
-                if (step.type != StepType.END_LOOP && step.type != StepType.OPEN) {
+                MenuItem("Add a step below") { close(); onAddBelow() }
+                if (step.type !in setOf(StepType.END_LOOP, StepType.OPEN, StepType.REPEAT_LIST, StepType.ON_POPUP)) {
                     MenuItem(if (step.optional) "Required (stop if it's missing)" else "Optional (skip if it's not there)") {
                         close(); onChange(step.copy(optional = !step.optional))
                     }
@@ -688,6 +759,123 @@ private fun PasteDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = { onSave(text) }, enabled = text.isNotBlank()) { Text("Use list") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+
+@Composable
+private fun AddStepDialog(
+    hasList: Boolean,
+    listColumn: String,
+    onDismiss: () -> Unit,
+    onPick: (StepType) -> Unit,
+    onOpenSite: () -> Unit,
+    onRepeat: () -> Unit,
+    onAdd: (FlowStep) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add a step") },
+        text = {
+            Column(Modifier.verticalScrollCompat()) {
+                AddOption("Open a website", "Type the address", onOpenSite)
+                AddOption("Fill a box", "Tap the box on the page — Halo remembers what it looks like", { onPick(StepType.TYPE) })
+                AddOption("Tap a button or link", "Tap it on the page", { onPick(StepType.CLICK) })
+                AddOption("Repeat the steps above for more links", "Fill link 1 once, then list the other links here", onRepeat)
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                AddOption("When a pop-up appears, tap its button", "Open the pop-up, then tap the button — Halo presses it whenever it shows up", { onPick(StepType.ON_POPUP) })
+                AddOption("Close any pop-up that gets in the way", "For random pop-ups with an ×, Close, No thanks…", { onAdd(FlowStep(type = StepType.ON_POPUP)) })
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                AddOption("Download everything on the page", null, { onAdd(FlowStep(type = StepType.DOWNLOAD_ALL, value = "ALL")) })
+                if (hasList) AddOption("Open a link from my spreadsheet", null, { onAdd(FlowStep(type = StepType.OPEN, value = "{{$listColumn}}")) })
+                AddOption("Wait a few seconds", null, { onAdd(FlowStep(type = StepType.WAIT, value = "3")) })
+                AddOption("Go back", null, { onAdd(FlowStep(type = StepType.BACK)) })
+                AddOption("End of loop", null, { onAdd(FlowStep(type = StepType.END_LOOP)) })
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun Modifier.verticalScrollCompat(): Modifier = this.then(Modifier.verticalScroll(rememberScrollState()))
+
+@Composable
+private fun AddOption(title: String, subtitle: String?, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * "Repeat the steps above for more links": choose where the repeat starts, list the links, and
+ * which recorded value (your link 1) gets swapped for each link.
+ */
+@Composable
+private fun RepeatDialog(
+    steps: List<FlowStep>,
+    at: Int,
+    existing: FlowStep?,
+    onDismiss: () -> Unit,
+    onSave: (RepeatSpec, Set<Int>) -> Unit,
+) {
+    val looksLikeLink = { v: String -> v.startsWith("http") || Regex("^[\\w-]+(\\.[\\w-]+)+(/\\S*)?$").matches(v) }
+    val prior = existing?.let { RepeatSpec.decode(it.value) }
+    // Recorded values that look like "link 1" (typed or opened), before this step.
+    val candidates = remember(steps, at) {
+        steps.withIndex().filter { (i, st) ->
+            i < at && (st.type == StepType.TYPE || st.type == StepType.OPEN) && !st.value.contains("{{") && looksLikeLink(st.value.trim())
+        }.map { it.index }
+    }
+    var start by remember { mutableStateOf(prior?.start ?: candidates.firstOrNull()?.let { idx ->
+        // Start at the "Open" step before the box, so each link starts from a fresh page.
+        steps.subList(0, idx + 1).indexOfLast { it.type == StepType.OPEN }.takeIf { it >= 0 } ?: idx
+    } ?: 0) }
+    var swap by remember { mutableStateOf(candidates.toSet()) }
+    val firstLinks = candidates.map { steps[it].value.trim() }.distinct()
+    var text by remember { mutableStateOf(prior?.items?.joinToString("\n") ?: (firstLinks.joinToString("\n") + if (firstLinks.isNotEmpty()) "\n" else "")) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Repeat for more links") },
+        text = {
+            Column(Modifier.verticalScrollCompat()) {
+                Text("Links (one per line). The first one is the link you used while recording.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).padding(top = 6.dp),
+                    placeholder = { Text("https://link-1\nhttps://link-2\n…") },
+                )
+                if (candidates.isNotEmpty()) {
+                    Text("Put each link into:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 12.dp))
+                    candidates.forEach { idx ->
+                        Row(Modifier.fillMaxWidth().clickable { swap = if (idx in swap) swap - idx else swap + idx }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = idx in swap, onCheckedChange = { swap = if (idx in swap) swap - idx else swap + idx })
+                            Text("Step ${idx + 1}: ${steps[idx].description}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Text("Repeat starting from:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 12.dp))
+                (0 until at).forEach { i ->
+                    Row(Modifier.fillMaxWidth().clickable { start = i }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.RadioButton(selected = start == i, onClick = { start = i })
+                        Text("Step ${i + 1}: ${steps[i].description}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = at > 0 && text.isNotBlank(),
+                onClick = {
+                    val items = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    onSave(RepeatSpec(start.coerceIn(0, maxOf(0, at - 1)), items), swap)
+                },
+            ) { Text("Save") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
