@@ -201,15 +201,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Picking an element for a new step ----
 
-    fun startPick(flowId: String, kind: StepType, insertAt: Int) {
-        val flow = flowStore.get(flowId) ?: return
+    /** The first page the flow opens, filled in with the first row / first link. */
+    private fun openUrlFor(flow: Flow): String? {
         val firstRow = flow.input.rows.firstOrNull().orEmpty()
         val firstItem = flow.steps.firstOrNull { it.type == StepType.REPEAT_LIST }
             ?.let { com.haloapps.downloader.automate.RepeatSpec.decode(it.value).items.firstOrNull() }.orEmpty()
-        val open = flow.steps.firstOrNull { it.type == StepType.OPEN }?.value
+        return flow.steps.firstOrNull { it.type == StepType.OPEN }?.value
             ?.let { com.haloapps.downloader.automate.fillTemplate(it, firstRow + mapOf("item" to firstItem, "link" to firstItem)) }
             ?.takeIf { it.startsWith("http") }
-        _state.update { it.copy(pick = PickRequest(flowId, kind, insertAt, open), tab = Tab.BROWSER, showResults = false) }
+    }
+
+    fun startPick(flowId: String, kind: StepType, insertAt: Int) {
+        val flow = flowStore.get(flowId) ?: return
+        _state.update { it.copy(pick = PickRequest(flowId, kind, insertAt, openUrlFor(flow)), tab = Tab.BROWSER, showResults = false) }
+    }
+
+    /** Shows on the open page exactly what a step would tap. */
+    fun previewStep(flowId: String, index: Int) {
+        val flow = flowStore.get(flowId) ?: return
+        val step = flow.steps.getOrNull(index) ?: return
+        _state.update { it.copy(tab = Tab.BROWSER, showResults = false) }
+        viewModelScope.launch { toast(flowRunner.preview(step, openUrlFor(flow))) }
     }
 
     fun cancelPick() = _state.update { it.copy(pick = null) }

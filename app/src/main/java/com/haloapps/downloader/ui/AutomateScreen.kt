@@ -426,6 +426,7 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClo
                 },
                 onDelete = { setSteps(flow.steps.toMutableList().also { it.removeAt(i) }) },
                 onAddBelow = { addAt = i + 1 },
+                onPreview = { vm.previewStep(flow.id, i) },
                 onEditRepeat = { repeatAt = i },
             )
         }
@@ -572,6 +573,7 @@ private fun StepRow(
     onDelete: () -> Unit,
     onAddBelow: () -> Unit,
     onEditRepeat: () -> Unit,
+    onPreview: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val thumb = remember(step.thumb) {
@@ -617,6 +619,9 @@ private fun StepRow(
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Step options") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 val close = { menu = false }
+                if (step.sig != null && step.type in setOf(StepType.CLICK, StepType.CLICK_ALL, StepType.FOR_EACH_LINK, StepType.REPEAT_NEXT, StepType.TYPE, StepType.SELECT, StepType.ON_POPUP)) {
+                    MenuItem("Show me what this taps on the page") { close(); onPreview() }
+                }
                 when (step.type) {
                     StepType.CLICK -> {
                         if (step.sig?.optString("tag") == "a") MenuItem("Open every link like this, one by one") { close(); onToForEach() }

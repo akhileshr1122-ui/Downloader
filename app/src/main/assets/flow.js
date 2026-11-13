@@ -140,13 +140,27 @@
   }
 
   // How much an element is "the same kind of thing" — for "every one like this" and link loops.
-  function similar(el, s) {
+  // Strict on purpose: same tag, same wording (numbers can differ), same look; never media players
+  // or big page sections.
+  function firstWord(t) { var m = (t || '').match(/[a-z\u00C0-\uFFFF]+/i); return m ? m[0].toLowerCase() : ''; }
+  function similar(el, s, loose) {
     if (el.tagName.toLowerCase() !== s.tag) return 0;
-    var sc = 1;
+    if (/^(VIDEO|AUDIO|IFRAME|BODY|HTML|MAIN|SECTION|ARTICLE)$/.test(el.tagName)) return 0;
+    if (el.closest('video,audio,[class*=player],[id*=player]')) return 0;
+    var r = el.getBoundingClientRect();
+    if (r.width * r.height > innerWidth * innerHeight * 0.4) return 0;
+    var sc = 0;
+    if (s.text && !loose) {
+      var t = text(el);
+      if (gen(t) === gen(s.text)) sc += 3;
+      else if (firstWord(t) && firstWord(t) === firstWord(s.text) && t.length < s.text.length + 25) sc += 2;
+      else return 0; // different wording = different kind of button
+    }
     if (s.cls) {
       var want = s.cls.split(' ').filter(Boolean), mine = classes(el), hit = 0;
       want.forEach(function (c) { if (mine.indexOf(c) >= 0) hit++; });
       if (want.length && hit * 2 >= want.length) sc += 2;
+      else if (want.length && hit === 0) sc -= 1;
     }
     if (s.type && (el.getAttribute('type') || '').toLowerCase() === s.type) sc += 2;
     if (s.name && el.getAttribute('name') === s.name) sc += 2;
@@ -159,7 +173,6 @@
         if (a && a === b) sc += 1;
       }
     }
-    if (s.text && gen(text(el)) === gen(s.text)) sc += 2;
     return sc;
   }
 
@@ -180,8 +193,35 @@
     var need = (s.text || s.id || s.name || s.placeholder || s.label) ? 5 : 3;
     return bs >= need ? b : null;
   }
-  function allLike(s) {
-    return candidates(s).filter(function (el) { return visible(el) && similar(el, s) >= 3; });
+  // loose = links to different items (titles differ, link shape is the same)
+  function allLike(s, loose) {
+    var list = candidates(s).filter(function (el) { return visible(el) && similar(el, s, loose) >= 3; });
+    // Keep the innermost match when one contains another (a wrapper and its button).
+    list = list.filter(function (el) {
+      for (var i = 0; i < list.length; i++) if (list[i] !== el && el.contains(list[i])) return false;
+      return true;
+    });
+    return list.slice(0, 300);
+  }
+
+  var previewMarks = [];
+  function preview(list) {
+    previewMarks.forEach(function (m) { m.remove(); });
+    previewMarks = [];
+    list.forEach(function (el, i) {
+      var r = el.getBoundingClientRect();
+      var box = document.createElement('div');
+      box.style.cssText = 'position:absolute;z-index:2147483646;pointer-events:none;border:3px solid #FF9500;border-radius:6px;' +
+        'left:' + (r.left + scrollX - 3) + 'px;top:' + (r.top + scrollY - 3) + 'px;width:' + (r.width + 6) + 'px;height:' + (r.height + 6) + 'px';
+      var tag = document.createElement('span');
+      tag.textContent = String(i + 1);
+      tag.style.cssText = 'position:absolute;left:-3px;top:-20px;background:#FF9500;color:#fff;font:700 11px/16px sans-serif;padding:0 5px;border-radius:4px';
+      box.appendChild(tag);
+      document.documentElement.appendChild(box);
+      previewMarks.push(box);
+    });
+    if (list[0]) list[0].scrollIntoView({ block: 'center' });
+    setTimeout(function () { previewMarks.forEach(function (m) { m.remove(); }); previewMarks = []; }, 9000);
   }
 
   // ---------- Doing things ----------
@@ -292,6 +332,27 @@
         });
         break;
 
+      case 'count':
+        waitUntil(function () { var l = allLike(s); return l.length ? l : null; }, cmd.wait, function (list) {
+          done(cmd.id, !!list, list ? list.length : 0);
+        });
+        break;
+
+      case 'clickNth':
+        waitUntil(function () { var l = allLike(s); return l.length > cmd.index ? l[cmd.index] : null; }, cmd.wait, function (el) {
+          if (!el) return done(cmd.id, false, 'gone');
+          done(cmd.id, true, '');
+          setTimeout(function () { realClick(el); }, 60);
+        });
+        break;
+
+      case 'preview':
+        var many = cmd.many ? allLike(s, cmd.many === 'links') : [];
+        if (!cmd.many) { var one = best(s); if (one) many = [one]; }
+        preview(many);
+        done(cmd.id, true, JSON.stringify({ count: many.length, samples: many.slice(0, 5).map(function (e) { return text(e) || e.getAttribute('href') || e.tagName.toLowerCase(); }) }));
+        break;
+
       case 'waitFor':
         waitUntil(function () { return best(s); }, cmd.wait, function (el) { done(cmd.id, !!el, ''); });
         break;
@@ -302,7 +363,7 @@
         break;
 
       case 'links':
-        waitUntil(function () { var l = allLike(s); return l.length ? l : null; }, cmd.wait, function (list) {
+        waitUntil(function () { var l = allLike(s, true); return l.length ? l : null; }, cmd.wait, function (list) {
           var seen = {}, out = [];
           (list || []).forEach(function (a) {
             var h = a.href;

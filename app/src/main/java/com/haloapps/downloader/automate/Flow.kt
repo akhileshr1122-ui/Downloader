@@ -69,7 +69,7 @@ data class FlowStep(
         get() = when (type) {
             StepType.OPEN -> "Open ${friendlyValue(value).ifBlank { "page" }}"
             StepType.CLICK -> "Tap $target"
-            StepType.CLICK_ALL -> "Tap every $target on the page"
+            StepType.CLICK_ALL -> "Tap every button like $target on the page, one by one"
             StepType.TYPE -> "Type ${if (secret) "••••••" else "“${friendlyValue(value)}”"} into $target"
             StepType.SELECT -> "Choose “$value” in $target"
             StepType.WAIT_FOR -> "Wait until $target appears"

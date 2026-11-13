@@ -398,6 +398,11 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 }
 
                 override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                    // Halo's own taps must never throw a video into full screen.
+                    if (automating()) {
+                        callback.onCustomViewHidden()
+                        return
+                    }
                     fullscreenView = view
                     fullscreenCallback = callback
                 }

@@ -177,8 +177,28 @@ class FlowRunner(
                 StepType.CLICK -> action(step, "click", row)
 
                 StepType.CLICK_ALL -> {
-                    val n = action(step, "clickAll", row)
-                    log(rowNo, "Tapped $n × ${step.target}", true)
+                    val sig = step.sig
+                    val isBox = sig?.optString("tag") == "input" && sig?.optString("type") in setOf("checkbox", "radio")
+                    if (isBox) {
+                        // Checkboxes don't leave the page: tick them all in one go.
+                        val n = action(step, "clickAll", row)
+                        log(rowNo, "Ticked $n × ${step.target}", true)
+                    } else {
+                        // Buttons/links may open pages or pop-ups: one at a time, back to the list each time.
+                        val listUrl = host?.currentUrl
+                        val count = action(step, "count", row).toIntOrNull() ?: 0
+                        log(rowNo, "Found $count × ${step.target}", count > 0)
+                        var tapped = 0
+                        for (k in 0 until count) {
+                            if (listUrl != null && host?.currentUrl != listUrl) load(listUrl)
+                            setStep("Tapping ${k + 1}/$count · ${step.target}")
+                            action(step.copy(optional = true), "clickNth", row, index = k)
+                            tapped++
+                            delay(600)
+                        }
+                        if (listUrl != null && host?.currentUrl != listUrl) load(listUrl)
+                        log(rowNo, "Tapped $tapped × ${step.target}", true)
+                    }
                 }
 
                 StepType.TYPE -> action(step, "type", row)
@@ -252,7 +272,14 @@ class FlowRunner(
     }
 
     /** Runs one page action and waits for any page load it causes. Returns the action's data. */
-    private suspend fun action(step: FlowStep, op: String, row: Map<String, String>, wait: Long? = null): String {
+    private suspend fun action(
+        step: FlowStep,
+        op: String,
+        row: Map<String, String>,
+        wait: Long? = null,
+        index: Int = -1,
+        many: String? = null,
+    ): String {
         val h = host ?: throw StepFailed("Browser closed")
         val id = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Pair<Boolean, String>>()
@@ -266,6 +293,8 @@ class FlowRunner(
             .put("wait", waitMs)
             .put("delay", 350)
             .put("rules", rules)
+            .put("index", index)
+            .put("many", many ?: "")
         val startedBefore = started.get()
         h.runScript("window.__haloFlow.run($cmd);")
         val result = withTimeoutOrNull(waitMs + if (op == "clickAll") 600_000 else 10_000) { deferred.await() }
@@ -277,8 +306,41 @@ class FlowRunner(
             }
             throw StepFailed("Couldn't ${step.description.replaceFirstChar { it.lowercase() }}")
         }
-        if (op == "click" || op == "clickAll" || op == "select") settle(startedBefore)
+        if (op == "click" || op == "clickAll" || op == "clickNth" || op == "select") settle(startedBefore)
         return result.second
+    }
+
+    /**
+     * "Show me what this taps": outlines what the step matches on the page that's open
+     * (opening [openUrl] first if nothing is), and describes it.
+     */
+    suspend fun preview(step: FlowStep, openUrl: String?): String {
+        if (isRunning) return "A flow is running"
+        val ready = withTimeoutOrNull(5_000) { while (host == null) delay(100); true }
+        if (ready == null) return "The browser isn't open"
+        val current = host?.currentUrl
+        if ((current == null || current.startsWith("about:")) && openUrl != null) {
+            try { load(openUrl) } catch (e: Exception) { return e.message ?: "Couldn't open the page" }
+        }
+        val many = when (step.type) {
+            StepType.CLICK_ALL, StepType.REPEAT_NEXT -> "all"
+            StepType.FOR_EACH_LINK -> "links"
+            else -> null
+        }
+        val data = try {
+            action(step.copy(optional = true), "preview", emptyMap(), wait = 3_000, many = many)
+        } catch (e: Exception) {
+            return e.message ?: "Couldn't check the page"
+        }
+        val o = runCatching { JSONObject(data) }.getOrNull() ?: return "Nothing on this page matches"
+        val count = o.optInt("count")
+        val samples = o.optJSONArray("samples")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+            .filter { it.isNotBlank() }.joinToString(", ") { "“${it.take(30)}”" }
+        return when {
+            count == 0 -> "Nothing on this page matches — open the right page in the browser and try again"
+            many == null -> "It taps $samples (outlined in orange)"
+            else -> "Matches $count on this page: $samples${if (count > 5) "…" else ""} (numbered in orange)"
+        }
     }
 
     private suspend fun load(url: String) {
