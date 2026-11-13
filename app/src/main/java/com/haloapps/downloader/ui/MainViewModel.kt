@@ -99,6 +99,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("app", Context.MODE_PRIVATE)
     val downloader = Downloader(app)
     val protection = Protection(app)
+    val autopilot = AutoPilot(app)
 
     val userAgent: String by lazy {
         runCatching { WebSettings.getDefaultUserAgent(app) }.getOrNull()

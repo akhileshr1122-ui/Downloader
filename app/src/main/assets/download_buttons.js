@@ -71,6 +71,7 @@
     if (seen.has(el)) return;
     seen.add(el);
     var b = makeBtn(label, function () {
+      if (/^(video|audio)$/i.test(el.tagName)) record(el, 'halo-media', true);
       var u = getUrl();
       if (!u || /^(blob|data|mediasource):/i.test(u)) B.stream(T);
       else dl(u, '');
@@ -120,7 +121,10 @@
         seen.add(a);
         track(h);
         (function (a, h) {
-          a.insertAdjacentElement('afterend', makeBtn('', function () { dl(h, a.getAttribute('download') || ''); }));
+          a.insertAdjacentElement('afterend', makeBtn('', function () {
+            record(a, 'halo-link', true);
+            dl(h, a.getAttribute('download') || '');
+          }));
         })(a, h);
       }
     }
@@ -160,6 +164,39 @@
     }
     return false;
   }
+  // ---- Learning: remember the real taps you make, so the app can repeat them later ----
+  function norm(t) { return (t || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80); }
+  function sig(el) {
+    var href = el.getAttribute && el.getAttribute('href');
+    return {
+      tag: el.tagName.toLowerCase(),
+      text: norm(el.innerText || el.value || el.getAttribute('aria-label') || el.title || ''),
+      id: /\d{4,}/.test(el.id || '') ? '' : (el.id || ''),
+      cls: String(el.className || '').split(/\s+/).filter(function (c) { return c && c.length < 40 && !/\d{4,}/.test(c) && c.indexOf('halo') < 0; }).slice(0, 6).join(' '),
+      href: href ? href.split('?')[0].replace(/\d+/g, '#') : '',
+      name: el.getAttribute('name') || ''
+    };
+  }
+  function actionable(el) {
+    if (!el || !el.closest) return null;
+    var a = el.closest('a,button,input[type=button],input[type=submit],[role=button],[onclick],label');
+    if (a) return a;
+    var cur = el;
+    for (var d = 0; cur && d < 3; d++, cur = cur.parentElement) {
+      if (getComputedStyle(cur).cursor === 'pointer') return cur;
+    }
+    return null;
+  }
+  function record(el, action, dlish) {
+    try { B.record(T, JSON.stringify({ url: location.href, sig: sig(el), action: action, dl: !!dlish })); } catch (x) {}
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.isTrusted) return; // ignore clicks made by scripts (including Halo's own auto-clicks)
+    var el = actionable(e.target);
+    if (!el || (el.classList && el.classList.contains('halo-dl'))) return;
+    record(el, 'click', looksLikeDownload(el));
+  }, true);
+
   ['click', 'pointerup', 'touchend'].forEach(function (type) {
     document.addEventListener(type, function (e) {
       try { B.tap(T, !!(e.target && looksLikeDownload(e.target))); } catch (err) {}

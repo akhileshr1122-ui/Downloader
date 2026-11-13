@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -66,6 +67,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -91,6 +93,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.haloapps.downloader.data.Category
@@ -149,6 +152,13 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
     val token = remember { UUID.randomUUID().toString() }
     val bridgeName = remember { "halo_" + UUID.randomUUID().toString().replace("-", "").take(10) }
+    val pilot = vm.autopilot
+    val autoRun by pilot.run.collectAsStateWithLifecycle()
+    val hooks = remember { BrowserHooks() }
+    val autoScript = remember {
+        context.assets.open("autopilot.js").bufferedReader().use { it.readText() }
+            .replace("__BRIDGE__", bridgeName).replace("__TOKEN__", token)
+    }
     val script = remember {
         context.assets.open("download_buttons.js").bufferedReader().use { it.readText() }
             .replace("__BRIDGE__", bridgeName).replace("__TOKEN__", token)
@@ -194,8 +204,9 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 fun download(t: String, url: String, name: String) {
                     if (t != token) return
                     post {
-                        if (!recentTouch(2500)) return@post // only real taps on our buttons
+                        if (!recentTouch(2500) && !pilot.isRunning) return@post // only real taps (or Halo's auto-run)
                         vm.downloadUrl(url, name, this@apply.url ?: url)
+                        hooks.afterDownload()
                     }
                 }
 
@@ -211,7 +222,22 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
                 @JavascriptInterface
                 fun stream(t: String) {
-                    if (t == token) post { if (recentTouch(2500)) streamSheet = true }
+                    if (t == token) post { if (recentTouch(2500) || pilot.isRunning) streamSheet = true }
+                }
+
+                @JavascriptInterface
+                fun record(t: String, json: String) {
+                    if (t == token) post { pilot.onTap(json) }
+                }
+
+                @JavascriptInterface
+                fun autoDone(t: String, index: Int) {
+                    if (t == token) post { hooks.autoDone(index) }
+                }
+
+                @JavascriptInterface
+                fun autoMissing(t: String, index: Int) {
+                    if (t == token) post { hooks.autoMissing(index) }
                 }
             }, bridgeName)
 
@@ -274,7 +300,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                     val tappedLink = SystemClock.uptimeMillis() - lastLinkTap[0] < 1500
                     val tappedDownload = SystemClock.uptimeMillis() - lastDownloadTap.get() < 2000
                     val allowed = BrowserGuard.site(request.url.host) in allowedSites
-                    if (crossSite && !tappedLink && !tappedDownload && !allowed) {
+                    if (crossSite && !tappedLink && !tappedDownload && !allowed && !pilot.isRunning) {
                         showBlocked("Blocked a redirect to ${hostOf(target)}", target)
                         return true
                     }
@@ -292,7 +318,10 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
-                    if (!url.startsWith("about:")) view.evaluateJavascript(script, null)
+                    if (!url.startsWith("about:")) {
+                        view.evaluateJavascript(script, null)
+                        hooks.pageFinished(url)
+                    }
                     canBack = view.canGoBack()
                     canForward = view.canGoForward()
                 }
@@ -317,7 +346,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 // their links after that), but no ad page jumps in front of you.
                 override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
                     val now = SystemClock.uptimeMillis()
-                    if (!isUserGesture || now - lastTouch[0] > 2000) {
+                    if ((!isUserGesture || now - lastTouch[0] > 2000) && !pilot.isRunning) {
                         showBlocked("Blocked a pop-up")
                         return false
                     }
@@ -356,8 +385,9 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
                 val referer = this.url ?: url
-                if (recentTouch(5000)) {
+                if (recentTouch(5000) || pilot.isRunning) {
                     vm.downloadFromBrowser(url, userAgent, contentDisposition, mimetype, contentLength, referer)
+                    hooks.afterDownload()
                 } else {
                     // A download the page started on its own — ask first.
                     pending = PendingDownload(url, userAgent, contentDisposition, mimetype, contentLength, referer)
@@ -414,6 +444,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                         if (item != null && item.category != Category.PAGE && item.category != Category.LINK) {
                             downloaded = true
                             vm.downloadUrl(url, "", webView.url ?: url)
+                            hooks.afterDownload()
                             view.post { closeBackground() }
                             return
                         }
@@ -445,6 +476,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 // Started from a pop-up you tapped for, so it's yours.
                 downloaded = true
                 vm.downloadFromBrowser(url, userAgent, contentDisposition, mimetype, contentLength, webView.url ?: url)
+                hooks.afterDownload()
             }
         }
         bgView = bg
@@ -452,6 +484,85 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         resultMsg.sendToTarget()
         // Don't keep hidden pages forever.
         webView.postDelayed({ if (bgView === bg) closeBackground() }, 5 * 60_000L)
+    }
+
+    // ---------- Auto-download (learned routines) ----------
+
+    fun injectStep() {
+        val step = pilot.currentStep() ?: return
+        val json = org.json.JSONObject()
+            .put("sig", step.sig)
+            .put("action", step.action)
+            .put("index", pilot.currentIndex())
+            .put("wait", if (step.downloadish || step.action != "click") 60_000 else 6_000)
+        webView.evaluateJavascript("$autoScript;window.__haloRun($json);", null)
+    }
+
+    fun stopAuto() {
+        pilot.stop()
+        webView.evaluateJavascript("if(window.__haloRunTimer)clearInterval(window.__haloRunTimer);", null)
+    }
+
+    fun autoStopped(message: String) {
+        stopAuto()
+        scope.launch { snackbar.showSnackbar(message, duration = SnackbarDuration.Long) }
+    }
+
+    hooks.pageFinished = { url ->
+        if (pilot.isRunning) {
+            injectStep()
+        } else {
+            pilot.recipeFor(url)?.let { r ->
+                pilot.start(r, url)
+                injectStep()
+            }
+        }
+    }
+    hooks.autoDone = done@{ index ->
+        if (!pilot.isRunning || index != pilot.currentIndex()) return@done
+        val next = pilot.advance()
+        if (next == null) {
+            // Everything tapped; give the site a moment to start the download.
+            webView.postDelayed({
+                if (pilot.isRunning && pilot.currentStep() == null) autoStopped("Halo tapped through, but no download started — do it yourself once and it'll learn the new way.")
+            }, 25_000)
+        } else {
+            webView.postDelayed({ if (pilot.isRunning) injectStep() }, 1_000)
+        }
+    }
+    hooks.autoMissing = missing@{ index ->
+        if (!pilot.isRunning || index != pilot.currentIndex()) return@missing
+        val step = pilot.currentStep() ?: return@missing
+        if (!step.downloadish && step.action == "click") {
+            hooks.autoDone(index) // optional tap (cookie banner etc.) — skip it
+        } else {
+            autoStopped("Couldn't find “${step.label}” on this page — do it yourself once and Halo will learn the new way.")
+        }
+    }
+    hooks.afterDownload = {
+        val wasRunning = pilot.isRunning
+        val learned = pilot.onDownload()
+        if (wasRunning) {
+            scope.launch { snackbar.showSnackbar("Done — Halo downloaded it for you") }
+        } else if (learned != null) {
+            scope.launch {
+                val r = snackbar.showSnackbar(
+                    "Learned how you download on ${learned.site} (${learned.steps.size} step${if (learned.steps.size == 1) "" else "s"})",
+                    actionLabel = "Auto next time",
+                    duration = SnackbarDuration.Long,
+                )
+                if (r == SnackbarResult.ActionPerformed) pilot.setEnabled(learned.id, true)
+            }
+        }
+    }
+
+    // Let Halo's own clicks open pop-ups while it's working, and stop if it gets stuck.
+    LaunchedEffect(autoRun != null) {
+        webView.settings.javaScriptCanOpenWindowsAutomatically = autoRun != null
+        while (autoRun != null) {
+            kotlinx.coroutines.delay(5_000)
+            if (pilot.isRunning && pilot.stalledFor() > 120_000) autoStopped("Auto-download stopped — the page didn't respond.")
+        }
     }
 
     closeBackgroundRef[0] = ::closeBackground
@@ -489,6 +600,8 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
     fun go(text: String) {
         closeBackground()
+        stopAuto()
+        pilot.reset()
         focus.clearFocus()
         editing = false
         val target = browserTarget(text)
@@ -561,7 +674,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                     }
                 }
                 if (onStartPage) {
-                    StartPage(state.recent, onOpen = ::go)
+                    StartPage(state.recent, pilot, onOpen = ::go)
                 } else {
                     // Floating bar: files found + blocked count
                     Row(
@@ -569,6 +682,20 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        autoRun?.let { run ->
+                            Pill(color = Color(0xEE1C1C1E), onClick = { stopAuto() }) {
+                                CircularProgressIndicator(Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Auto ${minOf(run.index + 1, run.total)}/${run.total}: ${run.label} · Stop",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 220.dp),
+                                )
+                            }
+                        }
                         bgUrl?.let { u ->
                             Pill(color = Color(0xEE1C1C1E), onClick = { showBackground() }) {
                                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = Color.White, modifier = Modifier.size(16.dp))
@@ -625,6 +752,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
             confirmButton = {
                 TextButton(onClick = {
                     vm.downloadFromBrowser(p.url, p.ua, p.disposition, p.mime, p.length, p.referer)
+                    hooks.afterDownload()
                     pending = null
                 }) { Text("Download") }
             },
@@ -705,8 +833,10 @@ private fun Pill(color: Color, onClick: (() -> Unit)? = null, content: @Composab
 }
 
 @Composable
-private fun StartPage(recent: List<String>, onOpen: (String) -> Unit) {
+private fun StartPage(recent: List<String>, pilot: AutoPilot, onOpen: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
+    val recipes by pilot.recipes.collectAsStateWithLifecycle()
+    var learning by remember { mutableStateOf(pilot.learning) }
     Column(
         Modifier
             .fillMaxSize()
@@ -747,6 +877,48 @@ private fun StartPage(recent: List<String>, onOpen: (String) -> Unit) {
                 }
             }
         }
+        Spacer(Modifier.height(24.dp))
+        Text("AUTO-DOWNLOAD", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            Modifier.fillMaxWidth().clickable { learning = !learning; pilot.learning = learning }.padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Learn how I download", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Halo remembers the buttons you tap on each site before a download, then can do them for you next time — waiting through countdowns and skipping pop-ups.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = learning, onCheckedChange = { learning = it; pilot.learning = it })
+        }
+        recipes.forEach { r ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${r.site}  ${r.pageKind}", style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        r.summary + if (r.runs > 0) " · done ${r.runs}×" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Switch(checked = r.enabled, onCheckedChange = { pilot.setEnabled(r.id, it) })
+                IconButton(onClick = { pilot.delete(r.id) }) {
+                    Icon(Icons.Rounded.Close, "Forget", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if (recipes.isEmpty()) {
+            Text(
+                "Nothing learned yet. Download something the way you normally do and Halo will offer to do it next time.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         Spacer(Modifier.height(20.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Home, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
@@ -762,3 +934,12 @@ private fun StartPage(recent: List<String>, onOpen: (String) -> Unit) {
 
 private fun prettyAddress(url: String): String =
     url.removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/')
+
+
+/** Callbacks the WebView needs that are defined after it's created. */
+private class BrowserHooks {
+    var pageFinished: (String) -> Unit = {}
+    var autoDone: (Int) -> Unit = {}
+    var autoMissing: (Int) -> Unit = {}
+    var afterDownload: () -> Unit = {}
+}

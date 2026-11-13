@@ -59,6 +59,16 @@ A real browser built for downloading:
 - Sites can't ask for your location, camera or microphone. Full-screen video and file uploads work.
 - **Opens links from other apps.** Pick Halo when Android asks, or set it as your default browser.
 
+**Auto-download (learns from you).** Download something the way you normally do, for example tapping *Download*, waiting for the countdown, then tapping *Download 2*. Halo remembers those taps for that site and asks *"Auto next time?"* After that, opening a similar page on that site makes Halo do it for you:
+- It waits for each button to appear or become active, so countdowns are handled.
+- It picks the same option you chose before.
+- It skips taps that aren't needed this time, like cookie banners.
+- It lets the site's required pop-up open hidden in the background.
+- It downloads the file, and a chip shows each step with **Stop**.
+
+Each site, and each kind of page on a site, gets its own routine. You can see them on the browser's start page, turn them on or off, or forget them.
+If a site changes its layout, Halo stops and tells you. Do it once yourself and it relearns.
+
 Streaming players like YouTube and Netflix send video in small pieces, so they have no single file to save.
 
 ## Phone antivirus (Protect tab)
