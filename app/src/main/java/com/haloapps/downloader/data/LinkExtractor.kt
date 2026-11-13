@@ -10,6 +10,13 @@ object LinkExtractor {
     class Result(val title: String, val links: List<LinkItem>)
 
     private val ignoredSchemes = listOf("javascript:", "mailto:", "tel:", "data:", "blob:", "sms:", "intent:")
+    /** Words that mark a button or link as a download, in common languages. */
+    val downloadWords = Regex(
+        "(?i)download|descargar|t[ée]l[ée]charger|herunterladen|baixar|scarica|скачать|下载|下載|ダウンロード|다운로드|indir|pobierz|direct link|get link|get file|mirror"
+    )
+    private val downloadPath = Regex("(?i)(/download|/dl/|/get/|/file/|[?&](download|dl|file)=)")
+    private val appStores = setOf("play.google.com", "apps.apple.com", "itunes.apple.com", "apps.microsoft.com", "galaxystore.samsung.com")
+
     private val rawUrl = Regex("""https?://[^\s"'<>`\\{}|^]+""")
 
     fun extract(html: String, baseUrl: String, extraUrls: Collection<String> = emptyList()): Result {
@@ -27,7 +34,9 @@ object LinkExtractor {
                 out[item.url] = item
             } else if (existing.label.isBlank() && item.label.isNotBlank()) {
                 out[item.url] = existing.copy(label = item.label)
-            } else if (existing.category == Category.PAGE && item.category != Category.PAGE) {
+            } else if ((existing.category == Category.PAGE || existing.category == Category.LINK) &&
+                item.category != Category.PAGE && item.category != Category.LINK
+            ) {
                 out[item.url] = item
             }
         }
@@ -52,6 +61,17 @@ object LinkExtractor {
         for (a in doc.select("a[href], area[href]")) {
             val hasDownloadAttr = a.hasAttr("download")
             add(a.absUrl("href"), a.labelText(), forceFile = hasDownloadAttr, hint = a.attr("download"))
+            // "Download" buttons whose link doesn't show a file name
+            val href = a.absUrl("href")
+            val key = FileTypes.itemFor(href, "", baseUrl)?.url
+            val current = key?.let { out[it] }
+            if (key != null && current != null && current.category == Category.PAGE) {
+                val hint = listOf(a.text(), a.attr("title"), a.attr("aria-label"), a.className(), a.id()).joinToString(" ")
+                val host = runCatching { java.net.URI(href).host?.removePrefix("www.") }.getOrNull()
+                if ((downloadWords.containsMatchIn(hint) || downloadPath.containsMatchIn(href)) && host !in appStores) {
+                    out[key] = current.copy(category = Category.LINK, label = current.label.ifBlank { "Download link" })
+                }
+            }
             // Common "data-" download attributes on buttons
             for (attr in listOf("data-href", "data-url", "data-download", "data-file")) {
                 if (a.hasAttr(attr)) add(a.absUrl(attr), a.labelText(), filesOnly = true)

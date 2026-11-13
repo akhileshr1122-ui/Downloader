@@ -198,7 +198,11 @@ fun ResultsScreen(state: UiState, vm: MainViewModel) {
                             item = item,
                             checked = item.url in state.selected,
                             onToggle = { vm.toggle(item.url) },
-                            onScanPage = if (item.category == Category.PAGE) ({ vm.setUrl(item.url); vm.scan(item.url) }) else null,
+                            onScanPage = when (item.category) {
+                                Category.PAGE -> ({ vm.setUrl(item.url); vm.scan(item.url) })
+                                Category.LINK -> ({ vm.openBrowser(item.url) })
+                                else -> null
+                            },
                         )
                     }
                 }
@@ -252,7 +256,11 @@ private fun LinkRow(item: LinkItem, checked: Boolean, onToggle: () -> Unit, onSc
         }
         if (onScanPage != null) {
             IconButton(onClick = onScanPage) {
-                Icon(Icons.Rounded.Search, "Find files on this page", tint = MaterialTheme.colorScheme.primary)
+                Icon(
+                    if (item.category == Category.LINK) Icons.Rounded.Public else Icons.Rounded.Search,
+                    if (item.category == Category.LINK) "Open in browser" else "Find files on this page",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
             }
         }
         Checkbox(checked = checked, onCheckedChange = { onToggle() })

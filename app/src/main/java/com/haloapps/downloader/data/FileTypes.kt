@@ -14,6 +14,8 @@ enum class Category(val label: String) {
     ARCHIVE("Archives"),
     APP("Apps"),
     OTHER("Other"),
+    /** "Download" buttons/links that don't show a file name — checked to see where they lead. */
+    LINK("Download links"),
     PAGE("Web pages"),
 }
 
@@ -189,7 +191,7 @@ object FileTypes {
             category = categoryForExt(extOf(name)).takeIf { it != Category.PAGE }
                 ?: mimeCategory?.takeIf { it != Category.PAGE }
                 ?: Category.OTHER
-        } else if (category == Category.PAGE && mimeCategory != null && mimeCategory != Category.PAGE) {
+        } else if ((category == Category.PAGE || category == Category.LINK) && mimeCategory != null && mimeCategory != Category.PAGE) {
             category = mimeCategory
         }
         if (category != Category.PAGE) name = sanitize(withExtension(name, mime))

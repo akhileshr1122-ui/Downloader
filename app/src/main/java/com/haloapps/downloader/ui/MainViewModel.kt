@@ -315,15 +315,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun scanHtml(html: String, pageUrl: String, title: String, extra: List<String>) {
+    fun scanHtml(html: String, pageUrl: String, title: String, extra: List<String>, extraPages: List<Pair<String, String>> = emptyList()) {
         scanJob?.cancel()
         _state.update { it.copy(scanning = true, progress = "Reading page…", error = null) }
         scanJob = viewModelScope.launch {
             try {
                 val s = _state.value
-                val result = scanner.scanHtml(html, pageUrl, title, extra, s.followPages, s.deepCheck) { p ->
+                val result = scanner.scanHtml(html, pageUrl, title, extra, s.followPages, s.deepCheck, { p ->
                     _state.update { it.copy(progress = p) }
-                }
+                }, extraPages)
                 showResults(result)
             } catch (e: CancellationException) {
                 throw e
@@ -390,17 +390,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadSelected() {
         val s = _state.value
-        val chosen = s.items.filter { it.url in s.selected }
-        if (chosen.isEmpty()) return
+        val picked = s.items.filter { it.url in s.selected }
+        if (picked.isEmpty()) return
+        // "Download links" that still lead to a web page aren't files — open those in the browser instead.
+        val pages = picked.filter { it.category == Category.LINK }
+        val chosen = picked - pages.toSet()
         viewModelScope.launch {
-            val n = withContext(Dispatchers.IO) { downloader.enqueue(chosen, folderFor(s.pageUrl), userAgent) }
-            _state.update {
-                it.copy(
-                    selected = emptySet(),
-                    message = if (n == chosen.size) "Downloading $n file${if (n == 1) "" else "s"} — see the Downloads tab"
-                    else "Started $n of ${chosen.size}. Some links couldn't be downloaded.",
-                )
+            val n = if (chosen.isEmpty()) 0 else withContext(Dispatchers.IO) { downloader.enqueue(chosen, folderFor(s.pageUrl), userAgent) }
+            val msg = when {
+                chosen.isEmpty() && pages.size == 1 -> {
+                    openBrowser(pages.first().url)
+                    "That link opens a download page — opened it in the browser"
+                }
+                chosen.isEmpty() -> "These links open download pages, not files. Tap ↗ on one to open it in the browser."
+                pages.isNotEmpty() -> "Downloading $n file${if (n == 1) "" else "s"}. ${pages.size} link${if (pages.size == 1) "" else "s"} open a page instead — tap ↗ to open."
+                n == chosen.size -> "Downloading $n file${if (n == 1) "" else "s"} — see the Downloads tab"
+                else -> "Started $n of ${chosen.size}. Some links couldn't be downloaded."
             }
+            _state.update { it.copy(selected = it.selected - picked.map { p -> p.url }.toSet(), message = msg) }
         }
     }
 

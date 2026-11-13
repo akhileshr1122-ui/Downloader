@@ -7,6 +7,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ fun Category.icon(): ImageVector = when (this) {
     Category.ARCHIVE -> Icons.Rounded.FolderZip
     Category.APP -> Icons.Rounded.Android
     Category.OTHER -> Icons.AutoMirrored.Rounded.InsertDriveFile
+    Category.LINK -> Icons.Rounded.Link
     Category.PAGE -> Icons.Rounded.Language
 }
 
@@ -70,6 +72,7 @@ fun Category.tint(): Color = when (this) {
     Category.ARCHIVE -> Color(0xFFFF9500)
     Category.APP -> Color(0xFF30B0C7)
     Category.OTHER -> Color(0xFF8E8E93)
+    Category.LINK -> Color(0xFF007AFF)
     Category.PAGE -> Color(0xFF5856D6)
 }
 

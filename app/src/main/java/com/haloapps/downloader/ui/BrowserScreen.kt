@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
@@ -71,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +81,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -137,6 +140,11 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     // Last time the user touched the page — downloads and new pages need a real tap.
     val lastTouch = remember { longArrayOf(0L) }
     val lastLinkTap = remember { longArrayOf(0L) }
+    // Last time you tapped something that looks like a download button (reported by the page script).
+    val lastDownloadTap = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    // A pop-up you triggered, kept open out of sight so the site's "open this first" check passes.
+    var bgView by remember { mutableStateOf<WebView?>(null) }
+    var bgUrl by remember { mutableStateOf<String?>(null) }
     fun recentTouch(ms: Long) = SystemClock.uptimeMillis() - lastTouch[0] < ms
 
     val token = remember { UUID.randomUUID().toString() }
@@ -145,6 +153,10 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         context.assets.open("download_buttons.js").bufferedReader().use { it.readText() }
             .replace("__BRIDGE__", bridgeName).replace("__TOKEN__", token)
     }
+
+    // Filled in below, after the main WebView exists.
+    val closeBackgroundRef = remember { arrayOfNulls<() -> Unit>(1) }
+    val openBackgroundRef = remember { arrayOfNulls<(Message, Boolean) -> Unit>(1) }
 
     val fileChooser = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         fileCallback?.onReceiveValue(uris.toTypedArray())
@@ -185,6 +197,11 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                         if (!recentTouch(2500)) return@post // only real taps on our buttons
                         vm.downloadUrl(url, name, this@apply.url ?: url)
                     }
+                }
+
+                @JavascriptInterface
+                fun tap(t: String, looksLikeDownload: Boolean) {
+                    if (t == token && looksLikeDownload) lastDownloadTap.set(SystemClock.uptimeMillis())
                 }
 
                 @JavascriptInterface
@@ -255,8 +272,9 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                     val current = view.url
                     val crossSite = current != null && !current.startsWith("about:") && !BrowserGuard.sameSite(current, target)
                     val tappedLink = SystemClock.uptimeMillis() - lastLinkTap[0] < 1500
+                    val tappedDownload = SystemClock.uptimeMillis() - lastDownloadTap.get() < 2000
                     val allowed = BrowserGuard.site(request.url.host) in allowedSites
-                    if (crossSite && !tappedLink && !allowed) {
+                    if (crossSite && !tappedLink && !tappedDownload && !allowed) {
                         showBlocked("Blocked a redirect to ${hostOf(target)}", target)
                         return true
                     }
@@ -294,26 +312,17 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                     loading = newProgress / 100f
                 }
 
-                // Pop-ups / new tabs: open real link taps in this page, block everything else.
+                // Pop-ups / new tabs. Ones you didn't tap for are blocked. Ones you did tap for open in a
+                // hidden background page: the site sees its pop-up opened (many download sites only show
+                // their links after that), but no ad page jumps in front of you.
                 override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-                    val tappedLink = isUserGesture && SystemClock.uptimeMillis() - lastLinkTap[0] < 1500
-                    if (!tappedLink) {
+                    val now = SystemClock.uptimeMillis()
+                    if (!isUserGesture || now - lastTouch[0] > 2000) {
                         showBlocked("Blocked a pop-up")
                         return false
                     }
-                    val temp = WebView(view.context)
-                    temp.webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
-                            val url = req.url.toString()
-                            if (BrowserGuard.isBlocked(req.url) || !url.startsWith("http")) showBlocked("Blocked a pop-up")
-                            else view.loadUrl(url)
-                            v.post { v.destroy() }
-                            return true
-                        }
-                    }
-                    (resultMsg.obj as WebView.WebViewTransport).webView = temp
-                    resultMsg.sendToTarget()
-                    view.postDelayed({ runCatching { temp.destroy() } }, 10_000)
+                    val anchorTap = now - lastLinkTap[0] < 1500
+                    openBackgroundRef[0]?.invoke(resultMsg, anchorTap)
                     return true
                 }
 
@@ -357,8 +366,100 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         }
     }
 
+    fun closeBackground() {
+        bgView?.let { runCatching { it.stopLoading(); it.destroy() } }
+        bgView = null
+        bgUrl = null
+    }
+
+    fun showBackground() {
+        val u = bgUrl ?: return
+        closeBackground()
+        webView.loadUrl(u)
+    }
+
+    fun openBackground(resultMsg: Message, anchorTap: Boolean) {
+        closeBackground()
+        var firstUrl: String? = null
+        var downloaded = false
+        var announced = false
+        val bg = WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = true
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    if (BrowserGuard.isBlocked(request.url)) BrowserGuard.blockedResponse() else null
+
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val scheme = request.url.scheme?.lowercase()
+                    return scheme != "http" && scheme != "https"
+                }
+
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    if (url.startsWith("about:")) return
+                    val uri = Uri.parse(url)
+                    if (firstUrl == null) {
+                        firstUrl = url
+                        // A normal "open in new tab" link on the same site: just open it here.
+                        if (anchorTap && BrowserGuard.sameSite(webView.url, url) && !BrowserGuard.isBlocked(uri)) {
+                            view.post { closeBackground(); webView.loadUrl(url) }
+                            return
+                        }
+                        // The pop-up is the file itself.
+                        val item = FileTypes.itemFor(url, "", "")
+                        if (item != null && item.category != Category.PAGE && item.category != Category.LINK) {
+                            downloaded = true
+                            vm.downloadUrl(url, "", webView.url ?: url)
+                            view.post { closeBackground() }
+                            return
+                        }
+                    }
+                    bgUrl = if (BrowserGuard.isBlocked(uri)) null else url
+                    if (BrowserGuard.isBlocked(uri) && !announced) {
+                        announced = true
+                        showBlocked("Kept an ad pop-up hidden")
+                    }
+                }
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (downloaded || announced || bgUrl == null) return
+                    announced = true
+                    scope.launch {
+                        val r = snackbar.showSnackbar(
+                            "Pop-up opened in the background: ${hostOf(url)}",
+                            actionLabel = "Show",
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (r == SnackbarResult.ActionPerformed) showBackground()
+                    }
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message) = false
+            }
+            setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+                // Started from a pop-up you tapped for, so it's yours.
+                downloaded = true
+                vm.downloadFromBrowser(url, userAgent, contentDisposition, mimetype, contentLength, webView.url ?: url)
+            }
+        }
+        bgView = bg
+        (resultMsg.obj as WebView.WebViewTransport).webView = bg
+        resultMsg.sendToTarget()
+        // Don't keep hidden pages forever.
+        webView.postDelayed({ if (bgView === bg) closeBackground() }, 5 * 60_000L)
+    }
+
+    closeBackgroundRef[0] = ::closeBackground
+    openBackgroundRef[0] = ::openBackground
+
     DisposableEffect(Unit) {
         onDispose {
+            closeBackground()
             webView.stopLoading()
             webView.destroy()
         }
@@ -387,6 +488,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     }
 
     fun go(text: String) {
+        closeBackground()
         focus.clearFocus()
         editing = false
         val target = browserTarget(text)
@@ -399,9 +501,19 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
     fun scanPage() {
         val extra = synchronized(captured) { captured.toList() }
-        webView.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { result ->
-            val html = runCatching { JSONTokener(result).nextValue() as? String }.getOrNull().orEmpty()
-            vm.scanHtml(html, webView.url ?: address, webView.title.orEmpty(), extra)
+        val js = "(function(){return document.documentElement.outerHTML;})()"
+        fun decode(r: String?) = runCatching { JSONTokener(r).nextValue() as? String }.getOrNull().orEmpty()
+        webView.evaluateJavascript(js) { result ->
+            val html = decode(result)
+            val bg = bgView
+            val bu = bgUrl
+            if (bg != null && bu != null) {
+                bg.evaluateJavascript(js) { r2 ->
+                    vm.scanHtml(html, webView.url ?: address, webView.title.orEmpty(), extra, listOf(decode(r2) to bu))
+                }
+            } else {
+                vm.scanHtml(html, webView.url ?: address, webView.title.orEmpty(), extra)
+            }
         }
     }
 
@@ -443,6 +555,11 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
+                bgView?.let { bg ->
+                    key(bg) {
+                        AndroidView(factory = { bg }, modifier = Modifier.size(2.dp).alpha(0f))
+                    }
+                }
                 if (onStartPage) {
                     StartPage(state.recent, onOpen = ::go)
                 } else {
@@ -452,7 +569,14 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (blocked > 0) {
+                        bgUrl?.let { u ->
+                            Pill(color = Color(0xEE1C1C1E), onClick = { showBackground() }) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Pop-up: ${hostOf(u)}", color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            }
+                        }
+                        if (blocked > 0 && bgUrl == null) {
                             Pill(color = Color(0xEE1C1C1E)) {
                                 Icon(Icons.Rounded.Shield, null, tint = Green, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))

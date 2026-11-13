@@ -40,7 +40,8 @@ class PageScanner(private val client: OkHttpClient) {
         followPages: Boolean,
         deepCheck: Boolean,
         progress: (String) -> Unit,
-    ): Result = process(html, pageUrl, title, extraUrls, followPages, deepCheck, progress)
+        extraPages: List<Pair<String, String>> = emptyList(),
+    ): Result = process(html, pageUrl, title, extraUrls, followPages, deepCheck, progress, extraPages)
 
     private suspend fun process(
         html: String,
@@ -50,16 +51,23 @@ class PageScanner(private val client: OkHttpClient) {
         followPages: Boolean,
         deepCheck: Boolean,
         progress: (String) -> Unit,
+        extraPages: List<Pair<String, String>> = emptyList(),
     ): Result = coroutineScope {
         progress("Finding links…")
         val first = withContext(Dispatchers.Default) { LinkExtractor.extract(html, pageUrl, extraUrls) }
         val all = LinkedHashMap<String, LinkItem>()
         first.links.forEach { all[it.url] = it }
+        // Pages opened in the background by this page (e.g. a download pop-up)
+        for ((extraHtml, extraUrl) in extraPages) {
+            val links = withContext(Dispatchers.Default) { LinkExtractor.extract(extraHtml, extraUrl).links }
+            links.filter { it.category != Category.PAGE }.forEach { all.putIfAbsent(it.url, it) }
+            FileTypes.itemFor(extraUrl, "Opened by this page", pageUrl)?.let { all.putIfAbsent(it.url, it.copy(category = Category.LINK)) }
+        }
 
         if (followPages) {
             val host = pageUrl.toHttpUrlOrNull()?.host
             val pages = first.links
-                .filter { it.category == Category.PAGE && it.url != pageUrl && sameSite(it.url, host) }
+                .filter { (it.category == Category.PAGE || it.category == Category.LINK) && it.url != pageUrl && (it.category == Category.LINK || sameSite(it.url, host)) }
                 .take(MAX_PAGES)
             if (pages.isNotEmpty()) {
                 val done = AtomicInteger()
@@ -83,13 +91,22 @@ class PageScanner(private val client: OkHttpClient) {
                 }.awaitAll()
                 for (list in found) for (item in list) {
                     val existing = all[item.url]
-                    if (existing == null || existing.category == Category.PAGE) all[item.url] = item
+                    if (existing == null || existing.category == Category.PAGE || existing.category == Category.LINK) all[item.url] = item
                 }
             }
         }
 
         var items = all.values.toList()
-        if (deepCheck) items = probe(items, progress)
+        if (deepCheck) {
+            items = probe(items, progress)
+        } else {
+            // Always check "Download" links: they're often the real file behind a button.
+            val links = items.filter { it.category == Category.LINK }.take(40)
+            if (links.isNotEmpty()) {
+                val checked = probe(links, progress).associateBy { it.url }
+                items = items.map { checked[it.url] ?: it }
+            }
+        }
         Result(title?.takeIf { it.isNotBlank() } ?: first.title, pageUrl, items)
     }
 

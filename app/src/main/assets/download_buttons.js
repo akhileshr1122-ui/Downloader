@@ -146,6 +146,26 @@
     });
   }
 
+  // Tell the app when you tap something that looks like a download control, so a pop-up
+  // or redirect it opens is treated as yours, not as an ad.
+  var KW = /download|descargar|t[ée]l[ée]charger|herunterladen|baixar|scarica|скачать|下载|下載|ダウンロード|다운로드|indir|pobierz|direct link|get link|get file|mirror/i;
+  function looksLikeDownload(el) {
+    var cur = el, depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 4) {
+      var txt = (cur.innerText || cur.value || '').slice(0, 200) + ' ' +
+        (cur.getAttribute('title') || '') + ' ' + (cur.getAttribute('aria-label') || '') + ' ' +
+        String(cur.className || '') + ' ' + (cur.id || '') + ' ' + (cur.getAttribute('href') || '');
+      if (KW.test(txt)) return true;
+      cur = cur.parentElement; depth++;
+    }
+    return false;
+  }
+  ['click', 'pointerup', 'touchend'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      try { B.tap(T, !!(e.target && looksLikeDownload(e.target))); } catch (err) {}
+    }, true);
+  });
+
   window.addEventListener('scroll', place, { passive: true, capture: true });
   window.addEventListener('resize', place);
   document.addEventListener('loadedmetadata', function () { scan(); }, true);
