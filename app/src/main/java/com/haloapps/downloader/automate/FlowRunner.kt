@@ -43,6 +43,12 @@ data class RunStatus(
 
 private class StepFailed(message: String) : Exception(message)
 
+/** Thrown inside a loop when there's no "next one" left to tap — ends the loop normally. */
+private class NoMoreItems : Exception("No more left")
+
+/** What a running loop remembers: the buttons it has already tapped. */
+private class LoopCtx(val done: JSONArray = JSONArray())
+
 /**
  * Runs a flow over every row of its list: opens pages, taps, types, loops through links and
  * pages, and downloads — waiting for pages to load and buttons to appear along the way.
@@ -159,7 +165,14 @@ class FlowRunner(
         execute(steps, r + 1, steps.size, row, rowNo)
     }
 
-    private suspend fun execute(steps: List<FlowStep>, from: Int, to: Int, row: Map<String, String>, rowNo: Int) {
+    private suspend fun execute(
+        steps: List<FlowStep>,
+        from: Int,
+        to: Int,
+        row: Map<String, String>,
+        rowNo: Int,
+        loop: LoopCtx? = null,
+    ) {
         var pc = from
         var repeatStart = from
         var pagesSeen = 0
@@ -174,7 +187,43 @@ class FlowRunner(
                     repeatStart = pc + 1
                 }
 
-                StepType.CLICK -> action(step, "click", row)
+                StepType.CLICK -> {
+                    if (step.nth && loop != null) {
+                        // "Tap the next one": a new matching button each time round the loop.
+                        val first = loop.done.length() == 0
+                        val key = action(step.copy(optional = true), "clickNext", row, wait = if (first) 45_000 else 8_000, done = loop.done, quiet = true)
+                        if (key.isBlank()) throw NoMoreItems()
+                        loop.done.put(key)
+                    } else {
+                        action(step, "click", row)
+                    }
+                }
+
+                StepType.LOOP_START -> {
+                    val end = loopEnd(steps, pc, to)
+                    val spec = LoopSpec.decode(step.value)
+                    val body = steps.subList(pc + 1, end)
+                    val hasNext = body.any { it.type == StepType.CLICK && it.nth }
+                    val max = spec.times ?: if (hasNext) 1000 else 1
+                    if (spec.times == null && !hasNext) {
+                        log(rowNo, "Loop has no “tap the next one” step, so it ran once", false)
+                    }
+                    val ctx = LoopCtx()
+                    val startUrl = host?.currentUrl
+                    var rounds = 0
+                    while (rounds < max) {
+                        if (rounds > 0 && spec.returnToPage && startUrl != null && host?.currentUrl != startUrl) load(startUrl)
+                        setStep("Loop round ${rounds + 1}" + (spec.times?.let { " of $it" } ?: ""))
+                        try {
+                            execute(steps, pc + 1, end, row, rowNo, ctx)
+                        } catch (e: NoMoreItems) {
+                            break
+                        }
+                        rounds++
+                    }
+                    log(rowNo, "Loop ran $rounds time${if (rounds == 1) "" else "s"}", rounds > 0)
+                    pc = end
+                }
 
                 StepType.CLICK_ALL -> {
                     val sig = step.sig
@@ -185,18 +234,24 @@ class FlowRunner(
                         log(rowNo, "Ticked $n × ${step.target}", true)
                     } else {
                         // Buttons/links may open pages or pop-ups: one at a time, back to the list each time.
+                        // Each tapped button is remembered by what it is, so none are skipped or repeated.
                         val listUrl = host?.currentUrl
-                        val count = action(step, "count", row).toIntOrNull() ?: 0
-                        log(rowNo, "Found $count × ${step.target}", count > 0)
+                        val doneKeys = JSONArray()
                         var tapped = 0
-                        for (k in 0 until count) {
+                        while (tapped < 500) {
                             if (listUrl != null && host?.currentUrl != listUrl) load(listUrl)
-                            setStep("Tapping ${k + 1}/$count · ${step.target}")
-                            action(step.copy(optional = true), "clickNth", row, index = k)
+                            setStep("Tapping ${tapped + 1} · ${step.target}")
+                            val key = action(
+                                step.copy(optional = true), "clickNext", row,
+                                wait = if (tapped == 0) 45_000 else 6_000, done = doneKeys, quiet = true,
+                            )
+                            if (key.isBlank()) break
+                            doneKeys.put(key)
                             tapped++
                             delay(600)
                         }
                         if (listUrl != null && host?.currentUrl != listUrl) load(listUrl)
+                        if (tapped == 0 && !step.optional) throw StepFailed("Couldn't find any ${step.target}")
                         log(rowNo, "Tapped $tapped × ${step.target}", true)
                     }
                 }
@@ -247,7 +302,7 @@ class FlowRunner(
                     }
                 }
 
-                StepType.END_LOOP, StepType.REPEAT_LIST, StepType.ON_POPUP -> Unit
+                StepType.END_LOOP, StepType.LOOP_END, StepType.REPEAT_LIST, StepType.ON_POPUP -> Unit
                 StepType.BACK -> {
                     val before = finished.get()
                     host?.goBack()
@@ -262,11 +317,9 @@ class FlowRunner(
     private fun loopEnd(steps: List<FlowStep>, start: Int, to: Int): Int {
         var depth = 0
         for (i in start + 1 until to) {
-            when (steps[i].type) {
-                StepType.FOR_EACH_LINK -> depth++
-                StepType.END_LOOP -> if (depth == 0) return i else depth--
-                else -> Unit
-            }
+            val t = steps[i].type
+            if (t in LoopSpec.OPENERS) depth++
+            else if (t in LoopSpec.CLOSERS) { if (depth == 0) return i else depth-- }
         }
         return to
     }
@@ -279,6 +332,8 @@ class FlowRunner(
         wait: Long? = null,
         index: Int = -1,
         many: String? = null,
+        done: JSONArray? = null,
+        quiet: Boolean = false,
     ): String {
         val h = host ?: throw StepFailed("Browser closed")
         val id = UUID.randomUUID().toString()
@@ -295,18 +350,19 @@ class FlowRunner(
             .put("rules", rules)
             .put("index", index)
             .put("many", many ?: "")
+            .put("done", done ?: JSONArray())
         val startedBefore = started.get()
         h.runScript("window.__haloFlow.run($cmd);")
         val result = withTimeoutOrNull(waitMs + if (op == "clickAll") 600_000 else 10_000) { deferred.await() }
         results.remove(id)
         if (result == null || !result.first) {
             if (step.optional) {
-                log(0, "Skipped (not on this page): ${step.description}", true)
+                if (!quiet) log(0, "Skipped (not on this page): ${step.description}", true)
                 return ""
             }
             throw StepFailed("Couldn't ${step.description.replaceFirstChar { it.lowercase() }}")
         }
-        if (op == "click" || op == "clickAll" || op == "clickNth" || op == "select") settle(startedBefore)
+        if (op == "click" || op == "clickAll" || op == "clickNth" || op == "clickNext" || op == "select") settle(startedBefore)
         return result.second
     }
 

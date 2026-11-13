@@ -24,6 +24,29 @@ enum class StepType(val title: String) {
     REPEAT_LIST("Repeat the steps above for more links"),
     /** Not a step in the sequence: a rule that runs whenever a pop-up shows up. */
     ON_POPUP("When a pop-up appears"),
+    /** Steps up to the matching LOOP_END repeat (until no more, or N times). */
+    LOOP_START("Start loop"),
+    LOOP_END("Repeat loop"),
+}
+
+/** Settings of a LOOP_START step, stored in its value. */
+data class LoopSpec(
+    /** null = until there are no more buttons left to tap. */
+    val times: Int?,
+    /** Go back to the page the loop started on before each round. */
+    val returnToPage: Boolean,
+) {
+    fun encode(): String = JSONObject().put("times", times ?: 0).put("back", returnToPage).toString()
+
+    companion object {
+        fun decode(v: String): LoopSpec = runCatching {
+            val o = JSONObject(v)
+            LoopSpec(o.optInt("times").takeIf { it > 0 }, o.optBoolean("back", true))
+        }.getOrDefault(LoopSpec(null, true))
+
+        val OPENERS = setOf(StepType.FOR_EACH_LINK, StepType.LOOP_START)
+        val CLOSERS = setOf(StepType.END_LOOP, StepType.LOOP_END)
+    }
 }
 
 /** Settings of a REPEAT_LIST step, stored in its value. */
@@ -55,6 +78,8 @@ data class FlowStep(
     val secret: Boolean = false,
     /** Small JPEG (base64) of what the box/button looked like when recorded or picked. */
     val thumb: String = "",
+    /** Inside a loop: tap the next matching one each time round, instead of the same one. */
+    val nth: Boolean = false,
 ) {
     /** Recorded inside a pop-up / dialog. */
     val inPopup: Boolean get() = sig?.optBoolean("popup") == true
@@ -68,7 +93,7 @@ data class FlowStep(
     val description: String
         get() = when (type) {
             StepType.OPEN -> "Open ${friendlyValue(value).ifBlank { "page" }}"
-            StepType.CLICK -> "Tap $target"
+            StepType.CLICK -> if (nth) "Tap the next $target (a new one each time round)" else "Tap $target"
             StepType.CLICK_ALL -> "Tap every button like $target on the page, one by one"
             StepType.TYPE -> "Type ${if (secret) "••••••" else "“${friendlyValue(value)}”"} into $target"
             StepType.SELECT -> "Choose “$value” in $target"
@@ -82,12 +107,16 @@ data class FlowStep(
             StepType.REPEAT_LIST -> RepeatSpec.decode(value).let { r ->
                 "Go back to step ${r.start + 1} and repeat for ${r.items.size} link${if (r.items.size == 1) "" else "s"}"
             }
+            StepType.LOOP_START -> LoopSpec.decode(value).let { l ->
+                "Start loop — " + (l.times?.let { "repeat $it times" } ?: "repeat until there are no more")
+            }
+            StepType.LOOP_END -> "Repeat loop"
             StepType.ON_POPUP -> if (sig == null) "Close any pop-up that gets in the way" else "Whenever a pop-up shows $target, tap it"
         }
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("type", type.name).put("sig", sig).put("value", value)
-        .put("optional", optional).put("secret", secret).put("thumb", thumb)
+        .put("optional", optional).put("secret", secret).put("thumb", thumb).put("nth", nth)
 
     companion object {
         fun fromJson(o: JSONObject) = FlowStep(
@@ -98,6 +127,7 @@ data class FlowStep(
             optional = o.optBoolean("optional"),
             secret = o.optBoolean("secret"),
             thumb = o.optString("thumb"),
+            nth = o.optBoolean("nth"),
         )
 
         private fun tagName(tag: String) = when (tag) {

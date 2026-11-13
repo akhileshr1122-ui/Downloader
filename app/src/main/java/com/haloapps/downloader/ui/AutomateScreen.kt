@@ -257,6 +257,7 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClo
     var addAt by remember { mutableStateOf<Int?>(null) }
     var newOpenAt by remember { mutableStateOf<Int?>(null) }
     var repeatAt by remember { mutableStateOf<Int?>(null) }
+    var loopAt by remember { mutableStateOf<Int?>(null) }
 
     // Just picked a box on the page: ask what to type into it.
     LaunchedEffect(editStepId) {
@@ -302,9 +303,9 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClo
     val depths = remember(flow.steps) {
         var d = 0
         flow.steps.map { s ->
-            if (s.type == StepType.END_LOOP) d = maxOf(0, d - 1)
+            if (s.type in com.haloapps.downloader.automate.LoopSpec.CLOSERS) d = maxOf(0, d - 1)
             val here = d
-            if (s.type == StepType.FOR_EACH_LINK) d++
+            if (s.type in com.haloapps.downloader.automate.LoopSpec.OPENERS) d++
             here
         }
     }
@@ -427,7 +428,7 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClo
                 onDelete = { setSteps(flow.steps.toMutableList().also { it.removeAt(i) }) },
                 onAddBelow = { addAt = i + 1 },
                 onPreview = { vm.previewStep(flow.id, i) },
-                onEditRepeat = { repeatAt = i },
+                onEditRepeat = { if (step.type == StepType.LOOP_START) loopAt = i else repeatAt = i },
             )
         }
         item {
@@ -503,6 +504,7 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClo
             onPick = { kind -> addAt = null; vm.startPick(flow.id, kind, at) },
             onOpenSite = { addAt = null; newOpenAt = at },
             onRepeat = { addAt = null; repeatAt = at },
+            onLoop = { addAt = null; loopAt = at },
             onAdd = { step -> addAt = null; setSteps(flow.steps.toMutableList().also { it.add(at.coerceIn(0, it.size), step) }) },
             listColumn = flow.input.columns.firstOrNull() ?: "url",
         )
@@ -537,6 +539,24 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClo
                 setSteps(s)
                 repeatAt = null
                 vm.toast("Halo will repeat from step ${spec.start + 1} for ${spec.items.size} link${if (spec.items.size == 1) "" else "s"}")
+            },
+        )
+    }
+    loopAt?.let { at ->
+        val existing = flow.steps.getOrNull(at)?.takeIf { it.type == StepType.LOOP_START }
+        LoopDialog(
+            initial = existing?.let { com.haloapps.downloader.automate.LoopSpec.decode(it.value) },
+            onDismiss = { loopAt = null },
+            onSave = { spec ->
+                val s = flow.steps.toMutableList()
+                if (existing != null) {
+                    s[at] = existing.copy(value = spec.encode())
+                } else {
+                    s.add(at.coerceIn(0, s.size), FlowStep(type = StepType.LOOP_START, value = spec.encode()))
+                    vm.toast("Now add the steps to repeat (e.g. Tap a button, Wait), then “Repeat loop”")
+                }
+                setSteps(s)
+                loopAt = null
             },
         )
     }
@@ -582,7 +602,10 @@ private fun StepRow(
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         }.getOrNull()
     }
-    val isLoop = step.type in setOf(StepType.FOR_EACH_LINK, StepType.CLICK_ALL, StepType.REPEAT_NEXT, StepType.REPEAT_LIST)
+    val isLoop = step.type in setOf(
+        StepType.FOR_EACH_LINK, StepType.CLICK_ALL, StepType.REPEAT_NEXT, StepType.REPEAT_LIST,
+        StepType.LOOP_START, StepType.LOOP_END,
+    ) || step.nth
     Row(
         Modifier
             .fillMaxWidth()
@@ -628,6 +651,9 @@ private fun StepRow(
                         MenuItem("Tap every one like this on the page") { close(); onChange(step.copy(type = StepType.CLICK_ALL)) }
                         MenuItem("This is the next-page button — repeat on every page") { close(); onChange(step.copy(type = StepType.REPEAT_NEXT)) }
                         MenuItem("Wait until it appears first") { close(); onWaitFirst() }
+                        MenuItem(if (step.nth) "Always tap the same one" else "Tap the next one each time round the loop") {
+                            close(); onChange(step.copy(nth = !step.nth, optional = false))
+                        }
                         if (step.inPopup) {
                             MenuItem("This pop-up shows up randomly — tap it whenever it appears") {
                                 close(); onChange(step.copy(type = StepType.ON_POPUP, optional = false))
@@ -635,13 +661,14 @@ private fun StepRow(
                         }
                     }
                     StepType.REPEAT_LIST -> MenuItem("Edit links / where to repeat from…") { close(); onEditRepeat() }
+                    StepType.LOOP_START -> MenuItem("Edit loop…") { close(); onEditRepeat() }
                     StepType.CLICK_ALL, StepType.REPEAT_NEXT, StepType.FOR_EACH_LINK -> MenuItem("Just tap it once") { close(); onUnloop() }
                     StepType.TYPE, StepType.OPEN, StepType.SELECT, StepType.WAIT, StepType.DOWNLOAD_ALL ->
                         MenuItem(if (step.type == StepType.DOWNLOAD_ALL) "Choose file types…" else "Edit / use a column…") { close(); onEditValue() }
                     else -> Unit
                 }
                 MenuItem("Add a step below") { close(); onAddBelow() }
-                if (step.type !in setOf(StepType.END_LOOP, StepType.OPEN, StepType.REPEAT_LIST, StepType.ON_POPUP)) {
+                if (step.type !in setOf(StepType.END_LOOP, StepType.LOOP_END, StepType.LOOP_START, StepType.OPEN, StepType.REPEAT_LIST, StepType.ON_POPUP)) {
                     MenuItem(if (step.optional) "Required (stop if it's missing)" else "Optional (skip if it's not there)") {
                         close(); onChange(step.copy(optional = !step.optional))
                     }
@@ -777,6 +804,7 @@ private fun AddStepDialog(
     onPick: (StepType) -> Unit,
     onOpenSite: () -> Unit,
     onRepeat: () -> Unit,
+    onLoop: () -> Unit,
     onAdd: (FlowStep) -> Unit,
 ) {
     AlertDialog(
@@ -787,6 +815,8 @@ private fun AddStepDialog(
                 AddOption("Open a website", "Type the address", onOpenSite)
                 AddOption("Fill a box", "Tap the box on the page — Halo remembers what it looks like", { onPick(StepType.TYPE) })
                 AddOption("Tap a button or link", "Tap it on the page", { onPick(StepType.CLICK) })
+                AddOption("Start loop", "Steps after this repeat — a button you pick inside taps the next one each time", onLoop)
+                AddOption("Repeat loop", "Ends the loop: go back to “Start loop”", { onAdd(FlowStep(type = StepType.LOOP_END)) })
                 AddOption("Repeat the steps above for more links", "Fill link 1 once, then list the other links here", onRepeat)
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 AddOption("When a pop-up appears, tap its button", "Open the pop-up, then tap the button — Halo presses it whenever it shows up", { onPick(StepType.ON_POPUP) })
@@ -794,7 +824,8 @@ private fun AddStepDialog(
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 AddOption("Download everything on the page", null, { onAdd(FlowStep(type = StepType.DOWNLOAD_ALL, value = "ALL")) })
                 if (hasList) AddOption("Open a link from my spreadsheet", null, { onAdd(FlowStep(type = StepType.OPEN, value = "{{$listColumn}}")) })
-                AddOption("Wait a few seconds", null, { onAdd(FlowStep(type = StepType.WAIT, value = "3")) })
+                AddOption("Wait 1 second", null, { onAdd(FlowStep(type = StepType.WAIT, value = "1")) })
+                AddOption("Wait a few seconds", "Change the number by tapping the step", { onAdd(FlowStep(type = StepType.WAIT, value = "3")) })
                 AddOption("Go back", null, { onAdd(FlowStep(type = StepType.BACK)) })
                 AddOption("End of loop", null, { onAdd(FlowStep(type = StepType.END_LOOP)) })
             }
@@ -880,6 +911,54 @@ private fun RepeatDialog(
                     onSave(RepeatSpec(start.coerceIn(0, maxOf(0, at - 1)), items), swap)
                 },
             ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+
+@Composable
+private fun LoopDialog(initial: com.haloapps.downloader.automate.LoopSpec?, onDismiss: () -> Unit, onSave: (com.haloapps.downloader.automate.LoopSpec) -> Unit) {
+    var untilDone by remember { mutableStateOf(initial?.times == null) }
+    var times by remember { mutableStateOf((initial?.times ?: 5).toString()) }
+    var back by remember { mutableStateOf(initial?.returnToPage ?: true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Loop") },
+        text = {
+            Column {
+                Row(Modifier.fillMaxWidth().clickable { untilDone = true }, verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.RadioButton(selected = untilDone, onClick = { untilDone = true })
+                    Column {
+                        Text("Until there are no more")
+                        Text("Stops when the “tap the next one” step has nothing left", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Row(Modifier.fillMaxWidth().clickable { untilDone = false }, verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.RadioButton(selected = !untilDone, onClick = { untilDone = false })
+                    Text("A set number of times:")
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedTextField(
+                        value = times,
+                        onValueChange = { times = it.filter(Char::isDigit).take(4); untilDone = false },
+                        modifier = Modifier.width(80.dp),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
+                Row(Modifier.fillMaxWidth().clickable { back = !back }.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = back, onCheckedChange = { back = it })
+                    Column {
+                        Text("Come back to this page each round")
+                        Text("Turn off if the loop should move on to new pages", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(com.haloapps.downloader.automate.LoopSpec(if (untilDone) null else times.toIntOrNull()?.coerceAtLeast(1) ?: 1, back))
+            }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

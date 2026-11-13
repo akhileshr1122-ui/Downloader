@@ -143,8 +143,14 @@
   // Strict on purpose: same tag, same wording (numbers can differ), same look; never media players
   // or big page sections.
   function firstWord(t) { var m = (t || '').match(/[a-z\u00C0-\uFFFF]+/i); return m ? m[0].toLowerCase() : ''; }
+  var CLICKY = /^(a|button|input)$/;
+  function isClicky(el) { return CLICKY.test(el.tagName.toLowerCase()) || el.getAttribute('role') === 'button'; }
   function similar(el, s, loose) {
-    if (el.tagName.toLowerCase() !== s.tag) return 0;
+    var tag = el.tagName.toLowerCase();
+    if (tag !== s.tag) {
+      // A "Download" link and a "Download" button are the same kind of thing.
+      if (!(s.text && !loose && isClicky(el) && CLICKY.test(s.tag) && gen(text(el)) === gen(s.text))) return 0;
+    }
     if (/^(VIDEO|AUDIO|IFRAME|BODY|HTML|MAIN|SECTION|ARTICLE)$/.test(el.tagName)) return 0;
     if (el.closest('video,audio,[class*=player],[id*=player]')) return 0;
     var r = el.getBoundingClientRect();
@@ -178,6 +184,7 @@
 
   function candidates(s) {
     var sel = s.tag || 'a,button';
+    if (/^(a|button|input)$/.test(sel)) sel = 'a,button,input[type=button],input[type=submit],[role=button]';
     if (/^(a|button|div|span|li|img)$/.test(sel)) sel += ',[role=button],input[type=button],input[type=submit]';
     return Array.prototype.slice.call(document.querySelectorAll(sel)).filter(function (el) {
       return !(el.classList && el.classList.contains('halo-dl'));
@@ -194,6 +201,13 @@
     return bs >= need ? b : null;
   }
   // loose = links to different items (titles differ, link shape is the same)
+  // Stable identity of a matching button: its link, its text, and the row/card it sits in.
+  function keyOf(el) {
+    var row = el.closest('tr,li,article,[class*=item],[class*=row],[class*=card],[class*=file],[class*=entry]');
+    var ctx = row && row !== el ? norm(row.innerText).slice(0, 100) : '';
+    return (el.getAttribute('href') || '') + '|' + text(el) + '|' + ctx;
+  }
+
   function allLike(s, loose) {
     var list = candidates(s).filter(function (el) { return visible(el) && similar(el, s, loose) >= 3; });
     // Keep the innermost match when one contains another (a wrapper and its button).
@@ -335,6 +349,26 @@
       case 'count':
         waitUntil(function () { var l = allLike(s); return l.length ? l : null; }, cmd.wait, function (list) {
           done(cmd.id, !!list, list ? list.length : 0);
+        });
+        break;
+
+      case 'clickNext':
+        // The next matching button Halo hasn't tapped yet (survives buttons changing or vanishing).
+        var doneKeys = cmd.done || [];
+        waitUntil(function () {
+          var l = allLike(s), seen = {};
+          for (var i = 0; i < l.length; i++) {
+            var k = keyOf(l[i]);
+            seen[k] = (seen[k] || 0) + 1;
+            if (seen[k] > 1) k += '#' + seen[k];
+            if (doneKeys.indexOf(k) < 0 && l[i].getAttribute('data-halo-done') !== '1' && enabled(l[i])) return { el: l[i], key: k };
+          }
+          return null;
+        }, cmd.wait, function (r) {
+          if (!r) return done(cmd.id, false, 'none left');
+          r.el.setAttribute('data-halo-done', '1');
+          done(cmd.id, true, r.key);
+          setTimeout(function () { realClick(r.el); }, 60);
         });
         break;
 

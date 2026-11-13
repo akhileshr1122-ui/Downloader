@@ -231,8 +231,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val o = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
         val sig = o.optJSONObject("sig") ?: return
         val flow = flowStore.get(req.flowId) ?: return cancelPick()
-        val step = FlowStep(type = req.kind, sig = sig, thumb = thumb, optional = req.kind == StepType.CLICK && sig.optBoolean("popup"))
-        val steps = flow.steps.toMutableList().also { it.add(req.insertAt.coerceIn(0, it.size), step) }
+        val at = req.insertAt.coerceIn(0, flow.steps.size)
+        // Picked inside a "Start loop … Repeat loop": tap the next one each time round.
+        val inLoop = flow.steps.take(at).count { it.type == StepType.LOOP_START } > flow.steps.take(at).count { it.type == StepType.LOOP_END }
+        val step = FlowStep(
+            type = req.kind, sig = sig, thumb = thumb,
+            optional = req.kind == StepType.CLICK && sig.optBoolean("popup") && !inLoop,
+            nth = req.kind == StepType.CLICK && inLoop,
+        )
+        val steps = flow.steps.toMutableList().also { it.add(at, step) }
         flowStore.save(flow.copy(steps = steps))
         _state.update {
             it.copy(
