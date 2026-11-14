@@ -154,6 +154,18 @@ function check(name, cond, extra) {
   }
   check('long list: presses Load more and taps all 9', tappedLong.join(',') === '1,2,3,4,5,6,7,8,9', 'tapped=' + tappedLong.join(','));
 
+  // "Is the site still working?" — queue counters on the page
+  const p7 = page(`<div class="bar"><span>1 downloading</span> <span>48 queued</span></div><p>Download up to 100 songs per playlist with our free downloader, fast and easy to use for everyone today</p>`);
+  const b1 = await run(p7, { id: 'b1', op: 'busy', sig: {} });
+  let bj = {};
+  try { bj = JSON.parse(b1.data); } catch (e) {}
+  check('busy: sees "1 downloading" / "48 queued"', bj.busy === true && bj.reasons.length >= 2, JSON.stringify(bj));
+  p7.w.document.querySelector('.bar').innerHTML = '<span>0 downloading</span> <span>0 queued</span>';
+  const b2 = await run(p7, { id: 'b2', op: 'busy', sig: {} });
+  let bj2 = {};
+  try { bj2 = JSON.parse(b2.data); } catch (e) {}
+  check('busy: idle when counters reach 0 (ignores long FAQ text)', bj2.busy === false, JSON.stringify(bj2));
+
   console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
   process.exit(failures ? 1 : 0);
 })();

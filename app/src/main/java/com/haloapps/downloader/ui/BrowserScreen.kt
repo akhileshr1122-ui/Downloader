@@ -157,6 +157,8 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     // list page keeps its state (several at once — each finishes its own download).
     val parked = remember { androidx.compose.runtime.mutableStateListOf<WebView>() }
     val keepPage = remember { booleanArrayOf(false) }
+    // When each background page was opened, and which have started their download.
+    val parkedSince = remember { java.util.concurrent.ConcurrentHashMap<WebView, Long>() }
     var bgUrl by remember { mutableStateOf<String?>(null) }
     fun recentTouch(ms: Long) = SystemClock.uptimeMillis() - lastTouch[0] < ms
 
@@ -625,6 +627,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
             runner.onPopup(url)
             return@park
         }
+        parkedSince.keys.filter { it !in parked }.forEach { parkedSince.remove(it) }
         val v = WebView(context)
         v.settings.javaScriptEnabled = true
         v.settings.domStorageEnabled = true
@@ -641,6 +644,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
             }
         }
         v.setDownloadListener { dUrl, ua, cd, mime, len ->
+            parkedSince.remove(v)
             if (dUrl.startsWith("http")) {
                 vm.downloadFromBrowser(dUrl, ua, cd, mime, len, url)
                 hooks.afterDownload()
@@ -652,7 +656,8 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         parked += v
         while (parked.size > 6) parked.removeAt(0).let { old -> runCatching { old.destroy() } }
         v.postDelayed({ if (parked.remove(v)) runCatching { v.destroy() } }, 3 * 60_000L)
-        runner.onPopup("(page kept in background) $url")
+        parkedSince[v] = SystemClock.uptimeMillis()
+        runner.onParked(url)
     }
     hooks.beginDownload = { p ->
         if (p.url.startsWith("blob:") || p.url.startsWith("data:")) {
@@ -746,6 +751,16 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
             override fun goBack() { if (webView.canGoBack()) webView.goBack() }
             override val canGoBack: Boolean get() = webView.canGoBack()
             override fun setKeepPage(on: Boolean) { keepPage[0] = on }
+            override fun nativeBusy(): String? {
+                val now = SystemClock.uptimeMillis()
+                // Background pages opened in the last 90 s that haven't started their download yet.
+                val preparing = parkedSince.entries.count { (v, t) -> v in parked && now - t < 90_000 }
+                val saving = blobs.size
+                return listOfNotNull(
+                    preparing.takeIf { it > 0 }?.let { "$it page${if (it == 1) "" else "s"} preparing a download" },
+                    saving.takeIf { it > 0 }?.let { "$it file${if (it == 1) "" else "s"} being saved" },
+                ).joinToString(", ").ifBlank { null }
+            }
             override fun runScript(js: String) = webView.evaluateJavascript("$flowScript;$js", null)
             override fun pageHtml(callback: (String) -> Unit) {
                 webView.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { r ->

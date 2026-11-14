@@ -127,7 +127,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val protection = Protection(app)
     val autopilot = AutoPilot(app)
     val flowStore = FlowStore(app)
-    val flowRunner = FlowRunner(viewModelScope) { html, url, kinds -> downloadAllOnPage(html, url, kinds) }
+    val flowRunner = FlowRunner(
+        viewModelScope,
+        downloadAll = { html, url, kinds -> downloadAllOnPage(html, url, kinds) },
+        activeDownloads = { withContext(Dispatchers.IO) { downloader.query().count { it.isActive } } },
+    )
     private val recorded = mutableListOf<FlowStep>()
 
     val userAgent: String by lazy {

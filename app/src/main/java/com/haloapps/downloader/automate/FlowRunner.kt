@@ -24,6 +24,8 @@ interface FlowHost {
     val canGoBack: Boolean
     /** While on, a tap that tries to send the page to another site opens it in a hidden background page instead. */
     fun setKeepPage(on: Boolean)
+    /** Work the browser itself is still doing (background pages preparing files, files being saved), or null. */
+    fun nativeBusy(): String?
     /** Runs JavaScript in the page (the flow script is injected first). */
     fun runScript(js: String)
     fun pageHtml(callback: (String) -> Unit)
@@ -66,6 +68,8 @@ private class LoopCtx(val done: JSONArray = JSONArray())
 class FlowRunner(
     private val scope: CoroutineScope,
     private val downloadAll: suspend (html: String, pageUrl: String, kinds: String) -> Int,
+    /** How many of the app's downloads are still waiting or downloading. */
+    private val activeDownloads: suspend () -> Int = { 0 },
 ) {
     private var host: FlowHost? = null
     private var job: Job? = null
@@ -76,6 +80,7 @@ class FlowRunner(
     private val finished = AtomicInteger()
     private val downloads = AtomicInteger()
     private val popups = AtomicInteger()
+    private val parkedPages = AtomicInteger()
 
     // Detailed trace of the last run, for the shareable report.
     private val traceLines = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -110,6 +115,12 @@ class FlowRunner(
             _status.update { it?.copy(downloads = it.downloads + 1) }
         }
     }
+    /** A tap tried to take the page elsewhere; it was opened in a background page instead. */
+    fun onParked(url: String) {
+        parkedPages.incrementAndGet()
+        if (isRunning) trace("page kept in place; opened in background: $url")
+    }
+
     fun onPopup(url: String?) {
         popups.incrementAndGet()
         if (isRunning) trace("pop-up opened (kept in background): ${url ?: "?"}")
@@ -162,6 +173,7 @@ class FlowRunner(
                         if (!flow.skipFailedRows) throw StepFailed("Stopped after a failed row")
                     }
                 }
+                waitUntilIdle("downloads to finish", includeDownloads = true)
                 _status.update { it?.copy(finished = true, step = "Finished") }
             } catch (e: CancellationException) {
                 _status.update { it?.copy(finished = true, step = "Stopped") }
@@ -198,6 +210,7 @@ class FlowRunner(
             trace("LINK $n/$total")
             try {
                 execute(steps, from, r, rowVars, rowNo, swaps = swaps)
+                waitUntilIdle("the site to finish link $n", includeDownloads = false)
                 log(rowNo, "Link $n done", true)
             } catch (e: CancellationException) {
                 throw e
@@ -300,6 +313,7 @@ class FlowRunner(
                         }
                         rounds++
                     }
+                    waitUntilIdle("the site", includeDownloads = false)
                     log(rowNo, "Loop ran $rounds time${if (rounds == 1) "" else "s"}", rounds > 0)
                     body.firstOrNull { it.type == StepType.CLICK && it.nth }?.let { diagnoseInto(it) }
                     pc = end
@@ -324,6 +338,7 @@ class FlowRunner(
                             if (!tapNext(step, row, doneKeys, if (tapped == 0) 45_000 else 12_000)) break
                             tapped++
                         }
+                        waitUntilIdle("the site", includeDownloads = false)
                         if (listUrl != null && host?.currentUrl != listUrl) returnTo(listUrl)
                         diagnoseInto(step)
                         if (tapped == 0 && !step.optional) throw StepFailed("Couldn't find any ${step.target}")
@@ -396,6 +411,7 @@ class FlowRunner(
     private suspend fun tapNext(step: FlowStep, row: Map<String, String>, doneKeys: JSONArray, wait: Long): Boolean {
         val d0 = downloads.get()
         val p0 = popups.get()
+        val k0 = parkedPages.get()
         val urlBefore = host?.currentUrl
         host?.setKeepPage(true)
         val key = try {
@@ -413,9 +429,11 @@ class FlowRunner(
         delay(1_500)
         var dl = downloads.get() - d0
         val pop = popups.get() - p0
+        val kept = parkedPages.get() - k0
         val moved = host?.currentUrl != urlBefore
-        trace("  tapped [${key.take(120)}] → downloads +$dl, pop-ups +$pop, page ${if (moved) "changed to ${host?.currentUrl}" else "same"}")
-        if (dl == 0 && pop > 0 && !moved) {
+        trace("  tapped [${key.take(120)}] → downloads +$dl, pop-ups +$pop, background pages +$kept, page ${if (moved) "changed to ${host?.currentUrl}" else "same"}")
+        // A real pop-up (not the site's own download page opening in the background) and nothing else: tap again.
+        if (dl == 0 && pop > 0 && kept == 0 && !moved) {
             trace("  tap only opened a pop-up — tapping the same button again")
             val again = action(step.copy(optional = true), "clickKey", row, wait = 4_000, key = key, quiet = true)
             delay(1_500)
@@ -442,6 +460,57 @@ class FlowRunner(
             if (h.currentUrl == url) return
         }
         load(url)
+    }
+
+    /**
+     * Waits until nothing is left to do: the site's own queue ("1 downloading, 48 queued", spinners),
+     * background pages still preparing files, files being saved, and (at the end) the app's downloads.
+     * Keeps the page in place meanwhile. Gives up if nothing changes for 4 minutes.
+     */
+    private suspend fun waitUntilIdle(label: String, includeDownloads: Boolean) {
+        val h = host ?: return
+        h.setKeepPage(true)
+        try {
+            val probe = FlowStep(type = StepType.WAIT_FOR, optional = true)
+            val startedAt = System.currentTimeMillis()
+            var lastChange = startedAt
+            var lastSig = ""
+            var calm = 0
+            var waited = false
+            while (true) {
+                val reasons = mutableListOf<String>()
+                val page = runCatching { JSONObject(action(probe, "busy", emptyMap(), wait = 2_000, quiet = true)) }.getOrNull()
+                page?.optJSONArray("reasons")?.let { a -> for (i in 0 until a.length()) reasons += a.getString(i) }
+                host?.nativeBusy()?.let { reasons += it }
+                if (includeDownloads) {
+                    val n = runCatching { activeDownloads() }.getOrDefault(0)
+                    if (n > 0) reasons += "$n file${if (n == 1) "" else "s"} still downloading"
+                }
+                if (reasons.isEmpty()) {
+                    if (++calm >= 3) break // quiet for ~6 seconds
+                } else {
+                    calm = 0
+                    waited = true
+                }
+                val sig = reasons.joinToString(", ") + "|" + downloads.get()
+                val now = System.currentTimeMillis()
+                if (sig != lastSig) {
+                    lastSig = sig
+                    lastChange = now
+                    if (reasons.isNotEmpty()) trace("waiting for $label: ${reasons.joinToString(", ")} · ${downloads.get()} downloads so far")
+                }
+                setStep("Waiting for $label" + (if (reasons.isNotEmpty()) ": " + reasons.joinToString(", ") else "…") + " · ${downloads.get()} downloads")
+                if (now - lastChange > 4 * 60_000) {
+                    log(0, "Stopped waiting — nothing changed for 4 minutes (${reasons.joinToString(", ")})", false)
+                    break
+                }
+                if (now - startedAt > 3 * 60 * 60_000L) break
+                delay(2_000)
+            }
+            if (waited) trace("$label: all done")
+        } finally {
+            h.setKeepPage(false)
+        }
     }
 
     /** Adds a diagnosis of the open page for [step] to the report (what matched, what didn't and why). */
@@ -566,7 +635,7 @@ class FlowRunner(
         val t0 = System.currentTimeMillis()
         val result = withTimeoutOrNull(waitMs + if (op == "clickAll") 600_000 else 10_000) { deferred.await() }
         results.remove(id)
-        if (op != "diagnose" && op != "exists") {
+        if (op != "diagnose" && op != "exists" && op != "busy") {
             trace("  $op → ${if (result == null) "NO ANSWER (page changed or timed out)" else if (result.first) "ok" else "failed"}" +
                 "${result?.second?.takeIf { it.isNotBlank() }?.let { " (${it.take(100)})" } ?: ""} in ${System.currentTimeMillis() - t0}ms")
         }

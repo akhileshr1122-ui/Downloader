@@ -508,6 +508,23 @@
         });
         break;
 
+      case 'busy':
+        // Is the site still working? Counters like "1 downloading", "48 queued", and spinners.
+        var reasons = [], seenTxt = {};
+        var nodes = document.querySelectorAll('span,div,p,small,strong,b,li,td,label');
+        var re = /(\d+)\s*(downloading|queued|in queue|converting|processing|pending|preparing|remaining|in progress)\b/i;
+        for (var b = 0; b < nodes.length && b < 4000 && reasons.length < 5; b++) {
+          var nd = nodes[b];
+          var tc = (nd.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!tc || tc.length > 60 || seenTxt[tc]) continue;
+          var mm = tc.match(re);
+          if (mm && +mm[1] > 0 && visible(nd)) { seenTxt[tc] = 1; reasons.push(tc.toLowerCase()); }
+        }
+        var spins = Array.prototype.slice.call(document.querySelectorAll('[class*=animate-spin],[class*=spinner],[class*=loader],[aria-busy=true],progress')).filter(visible).length;
+        if (spins) reasons.push(spins + ' loading indicator' + (spins > 1 ? 's' : ''));
+        done(cmd.id, true, JSON.stringify({ busy: reasons.length > 0, reasons: reasons }));
+        break;
+
       case 'diagnose':
         done(cmd.id, true, JSON.stringify(diagnose(s, cmd.many === 'links')));
         break;
