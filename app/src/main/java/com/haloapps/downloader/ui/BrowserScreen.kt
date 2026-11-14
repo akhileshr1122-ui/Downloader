@@ -205,7 +205,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     }
 
     val webView = remember {
-        WebView(context).apply {
+        HaloWebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.loadWithOverviewMode = true
@@ -493,7 +493,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         var firstUrl: String? = null
         var downloaded = false
         var announced = false
-        val bg = WebView(context).apply {
+        val bg = HaloWebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = true
@@ -628,7 +628,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
             return@park
         }
         parkedSince.keys.filter { it !in parked }.forEach { parkedSince.remove(it) }
-        val v = WebView(context)
+        val v = HaloWebView(context)
         v.settings.javaScriptEnabled = true
         v.settings.domStorageEnabled = true
         v.settings.mediaPlaybackRequiresUserGesture = true
@@ -735,6 +735,8 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
     val flowActive = flowStatus?.finished == false
     LaunchedEffect(active, flowActive) {
+        // While a flow runs, the page keeps working even when you switch to another app.
+        HaloWebView.setKeepAlive(flowActive)
         if (active || flowActive) webView.onResume() else webView.onPause()
         webView.keepScreenOn = flowActive
     }

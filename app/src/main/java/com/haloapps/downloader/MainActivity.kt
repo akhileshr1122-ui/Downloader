@@ -62,6 +62,10 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         intent ?: return
         when {
+            intent.getBooleanExtra(EXTRA_OPEN_BROWSER, false) -> {
+                vm.closeResults()
+                vm.setTab(Tab.BROWSER)
+            }
             intent.getBooleanExtra(EXTRA_OPEN_PROTECT, false) -> {
                 vm.closeBrowser()
                 vm.closeResults()
@@ -85,5 +89,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_DOWNLOADS = "open_downloads"
         const val EXTRA_OPEN_PROTECT = "open_protect"
+        const val EXTRA_OPEN_BROWSER = "open_browser"
     }
 }

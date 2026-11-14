@@ -685,7 +685,11 @@ class FlowRunner(
         quiet: Boolean = false,
         key: String? = null,
     ): String {
-        val h = host ?: throw StepFailed("Browser closed")
+        // If the browser was closed (e.g. Android tidied up the app), give it 2 minutes to come back.
+        val h = host ?: run {
+            trace("browser not available — waiting for it to come back")
+            withTimeoutOrNull(120_000) { while (host == null) delay(500); host }
+        } ?: throw StepFailed("Browser closed")
         val id = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Pair<Boolean, String>>()
         results[id] = deferred

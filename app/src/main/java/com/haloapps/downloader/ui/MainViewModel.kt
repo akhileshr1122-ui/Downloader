@@ -134,6 +134,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
     private val recorded = mutableListOf<FlowStep>()
 
+    init {
+        com.haloapps.downloader.automate.FlowService.runner = flowRunner
+    }
+
     val userAgent: String by lazy {
         runCatching { WebSettings.getDefaultUserAgent(app) }.getOrNull()
             ?: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36"
@@ -319,6 +323,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (flowRunner.isRunning) return toast("Another flow is running")
         _state.update { it.copy(tab = Tab.BROWSER, showResults = false) }
         flowRunner.start(flow)
+        // Keeps the run going (and shows progress) while you use other apps.
+        com.haloapps.downloader.automate.FlowService.start(getApplication())
     }
 
     private suspend fun downloadAllOnPage(html: String, url: String, kinds: String): Int = withContext(Dispatchers.Default) {

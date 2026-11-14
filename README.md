@@ -134,3 +134,6 @@ CI signs with the debug key in `keystore/` so builds update cleanly while testin
 `SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`.
 
 Tech: Kotlin, Jetpack Compose, OkHttp, jsoup, WorkManager, Android DownloadManager. Package `com.haloapps.downloader`, min Android 8.0.
+
+### Runs in the background
+Flows keep running when you switch to another app or turn the screen off. A "Halo is running…" notification shows progress and has a Stop button, and you get a notification when the run ends. While a flow runs, the page is told it's still on screen, so sites don't pause their queues.
