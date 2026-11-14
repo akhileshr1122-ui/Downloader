@@ -61,6 +61,8 @@ data class UiState(
     val pick: PickRequest? = null,
     /** Automate: after picking a box, ask what to type into it. */
     val editStepId: String? = null,
+    /** Text to hand to Android's share sheet (reports). */
+    val shareText: String? = null,
     val scanning: Boolean = false,
     val progress: String = "",
     val error: String? = null,
@@ -215,6 +217,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val flow = flowStore.get(flowId) ?: return
         _state.update { it.copy(pick = PickRequest(flowId, kind, insertAt, openUrlFor(flow)), tab = Tab.BROWSER, showResults = false) }
     }
+
+    private fun reportHeader(title: String): String {
+        val app = getApplication<Application>()
+        val version = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "?"
+        return "HALO AUTOMATE REPORT — $title\n" +
+            "App ${version} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n" +
+            "Made ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}\n" +
+            "(Typed text and passwords are left out; page addresses and button texts are included.)\n\n"
+    }
+
+    /** Share the last run's report (send it to whoever is fixing the flow). */
+    fun shareRunReport() {
+        val text = reportHeader("last run") + flowRunner.reportBody()
+        _state.update { it.copy(shareText = text.take(90_000)) }
+    }
+
+    /** Diagnose one step on the page that's open and share the result. */
+    fun shareStepReport(flowId: String, index: Int) {
+        val flow = flowStore.get(flowId) ?: return
+        val step = flow.steps.getOrNull(index) ?: return
+        _state.update { it.copy(tab = Tab.BROWSER, showResults = false) }
+        viewModelScope.launch {
+            val body = flowRunner.diagnoseReport(step, openUrlFor(flow))
+            _state.update { it.copy(shareText = (reportHeader("step ${index + 1} of “${flow.name}”") + body).take(90_000)) }
+        }
+    }
+
+    fun consumeShare() = _state.update { it.copy(shareText = null) }
 
     /** Shows on the open page exactly what a step would tap. */
     fun previewStep(flowId: String, index: Int) {

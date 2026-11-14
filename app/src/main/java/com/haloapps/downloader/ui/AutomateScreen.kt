@@ -135,7 +135,7 @@ fun AutomateScreen(state: UiState, vm: MainViewModel) {
             }
         }
 
-        status?.let { st -> item { RunCard(st, onStop = vm.flowRunner::stop, onClose = vm.flowRunner::dismiss, onShow = { vm.setTab(Tab.BROWSER) }) } }
+        status?.let { st -> item { RunCard(st, onStop = vm.flowRunner::stop, onClose = vm.flowRunner::dismiss, onShow = { vm.setTab(Tab.BROWSER) }, onReport = vm::shareRunReport) } }
         status?.takeIf { it.log.isNotEmpty() }?.let { st ->
             items(st.log.takeLast(40).reversed()) { line ->
                 Row(Modifier.padding(horizontal = 24.dp, vertical = 3.dp), verticalAlignment = Alignment.Top) {
@@ -193,7 +193,7 @@ fun AutomateScreen(state: UiState, vm: MainViewModel) {
 }
 
 @Composable
-private fun RunCard(st: RunStatus, onStop: () -> Unit, onClose: () -> Unit, onShow: () -> Unit) {
+private fun RunCard(st: RunStatus, onStop: () -> Unit, onClose: () -> Unit, onShow: () -> Unit, onReport: () -> Unit) {
     Column(
         Modifier
             .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -223,8 +223,10 @@ private fun RunCard(st: RunStatus, onStop: () -> Unit, onClose: () -> Unit, onSh
         )
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (st.finished) {
+                Button(onClick = onReport) { Text("Share report") }
                 OutlinedButton(onClick = onClose) { Text("Close") }
             } else {
+                OutlinedButton(onClick = onReport) { Text("Report") }
                 Button(onClick = onShow) { Text("Watch") }
                 OutlinedButton(onClick = onStop) { Text("Stop") }
             }
@@ -428,6 +430,7 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClo
                 onDelete = { setSteps(flow.steps.toMutableList().also { it.removeAt(i) }) },
                 onAddBelow = { addAt = i + 1 },
                 onPreview = { vm.previewStep(flow.id, i) },
+                onReport = { vm.shareStepReport(flow.id, i) },
                 onEditRepeat = { if (step.type == StepType.LOOP_START) loopAt = i else repeatAt = i },
             )
         }
@@ -594,6 +597,7 @@ private fun StepRow(
     onAddBelow: () -> Unit,
     onEditRepeat: () -> Unit,
     onPreview: () -> Unit,
+    onReport: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val thumb = remember(step.thumb) {
@@ -644,6 +648,7 @@ private fun StepRow(
                 val close = { menu = false }
                 if (step.sig != null && step.type in setOf(StepType.CLICK, StepType.CLICK_ALL, StepType.FOR_EACH_LINK, StepType.REPEAT_NEXT, StepType.TYPE, StepType.SELECT, StepType.ON_POPUP)) {
                     MenuItem("Show me what this taps on the page") { close(); onPreview() }
+                    MenuItem("Share a report about this step") { close(); onReport() }
                 }
                 when (step.type) {
                     StepType.CLICK -> {

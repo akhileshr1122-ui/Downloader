@@ -220,6 +220,69 @@
     return list.slice(0, 300);
   }
 
+  // ---------- Diagnosis (for the shareable report) ----------
+  var DL_WORDS = /download|descargar|t[ée]l[ée]charger|herunterladen|baixar|scarica|скачать|下载|下載|ダウンロード|다운로드|indir|pobierz|mirror|get link|get file/i;
+  function why(el, s, loose) {
+    var tag = el.tagName.toLowerCase();
+    if (!visible(el)) return 'hidden (no size on screen)';
+    if (tag !== s.tag && !(s.text && !loose && isClicky(el) && CLICKY.test(s.tag) && gen(text(el)) === gen(s.text))) return 'different kind of element (' + tag + ', recorded ' + s.tag + ')';
+    if (/^(VIDEO|AUDIO|IFRAME|BODY|HTML|MAIN|SECTION|ARTICLE)$/.test(el.tagName)) return 'media or page section';
+    if (el.closest('video,audio,[class*=player],[id*=player]')) return 'inside a video player';
+    var r = el.getBoundingClientRect();
+    if (r.width * r.height > innerWidth * innerHeight * 0.4) return 'too big (looks like a page section)';
+    if (s.text && !loose) {
+      var t = text(el);
+      if (gen(t) !== gen(s.text) && !(firstWord(t) && firstWord(t) === firstWord(s.text) && t.length < s.text.length + 25)) return 'different wording';
+    }
+    var sc = similar(el, s, loose);
+    if (sc < 3) return 'not similar enough (score ' + sc + ', needs 3)';
+    if (!enabled(el)) return 'disabled';
+    if (el.getAttribute('data-halo-done') === '1') return 'already tapped';
+    return 'match';
+  }
+  function info(el, s, loose) {
+    return {
+      tag: el.tagName.toLowerCase(),
+      text: text(el).slice(0, 60),
+      cls: String(el.className && el.className.baseVal != null ? el.className.baseVal : el.className || '').slice(0, 80),
+      href: (el.getAttribute('href') || '').slice(0, 120),
+      score: similar(el, s, loose),
+      key: keyOf(el).slice(0, 140),
+      html: el.outerHTML.replace(/\s+/g, ' ').slice(0, 300)
+    };
+  }
+  function diagnose(s, loose) {
+    var matches = allLike(s, loose);
+    var fw = firstWord(s.text || '');
+    var near = [];
+    var pool = document.querySelectorAll('a,button,input,[role=button],[onclick],div,span,li,td');
+    for (var i = 0; i < pool.length && near.length < 40; i++) {
+      var el = pool[i];
+      if (matches.indexOf(el) >= 0) continue;
+      var t = text(el);
+      if (!t || t.length > 80) continue;
+      if (DL_WORDS.test(t) || (fw && t.indexOf(fw) >= 0)) {
+        var o = info(el, s, loose);
+        o.reason = why(el, s, loose);
+        near.push(o);
+      }
+    }
+    var shadow = 0, all = document.getElementsByTagName('*');
+    for (var j = 0; j < all.length && j < 8000; j++) if (all[j].shadowRoot) shadow++;
+    return {
+      url: location.href,
+      title: document.title,
+      recorded: s,
+      candidates: candidates(s).length,
+      matchCount: matches.length,
+      matches: matches.slice(0, 60).map(function (m) { return info(m, s, loose); }),
+      nearMisses: near,
+      iframes: Array.prototype.slice.call(document.querySelectorAll('iframe')).slice(0, 10).map(function (f) { return f.src || '(no src)'; }),
+      shadowRoots: shadow,
+      viewport: innerWidth + 'x' + innerHeight
+    };
+  }
+
   var previewMarks = [];
   function preview(list) {
     previewMarks.forEach(function (m) { m.remove(); });
@@ -376,6 +439,28 @@
 
       case 'clickNth':
         waitUntil(function () { var l = allLike(s); return l.length > cmd.index ? l[cmd.index] : null; }, cmd.wait, function (el) {
+          if (!el) return done(cmd.id, false, 'gone');
+          done(cmd.id, true, '');
+          setTimeout(function () { realClick(el); }, 60);
+        });
+        break;
+
+      case 'diagnose':
+        done(cmd.id, true, JSON.stringify(diagnose(s, cmd.many === 'links')));
+        break;
+
+      case 'clickKey':
+        // Tap the same button again (first tap only opened a pop-up).
+        waitUntil(function () {
+          var l = allLike(s), seen = {};
+          for (var i = 0; i < l.length; i++) {
+            var k = keyOf(l[i]);
+            seen[k] = (seen[k] || 0) + 1;
+            if (seen[k] > 1) k += '#' + seen[k];
+            if (k === cmd.key && enabled(l[i])) return l[i];
+          }
+          return null;
+        }, cmd.wait, function (el) {
           if (!el) return done(cmd.id, false, 'gone');
           done(cmd.id, true, '');
           setTimeout(function () { realClick(el); }, 60);

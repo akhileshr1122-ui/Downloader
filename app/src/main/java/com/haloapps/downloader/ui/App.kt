@@ -55,6 +55,18 @@ fun DownloaderApp(vm: MainViewModel) {
     }
     LaunchedEffect(Unit) { vm.refreshDownloads() }
 
+    // Reports go out through Android's share sheet (WhatsApp, email, copy…).
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(state.shareText) {
+        val text = state.shareText ?: return@LaunchedEffect
+        vm.consumeShare()
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(android.content.Intent.EXTRA_SUBJECT, "Halo Automate report")
+            .putExtra(android.content.Intent.EXTRA_TEXT, text)
+        runCatching { context.startActivity(android.content.Intent.createChooser(send, "Send report")) }
+    }
+
     BackHandler(enabled = state.tab != Tab.FIND && state.tab != Tab.BROWSER && !state.showResults) { vm.setTab(Tab.FIND) }
 
     val active = downloads.rows.count { it.isActive }

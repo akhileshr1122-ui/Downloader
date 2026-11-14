@@ -490,6 +490,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                             return
                         }
                     }
+                    if (firstUrl == url) runner.onPopup(url)
                     bgUrl = if (BrowserGuard.isBlocked(uri)) null else url
                     if (BrowserGuard.isBlocked(uri) && !announced) {
                         announced = true
@@ -787,7 +788,10 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                                     color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (st.finished) TextButton(onClick = runner::dismiss) { Text("Close", color = Color.White) }
+                            if (st.finished) {
+                                TextButton(onClick = vm::shareRunReport) { Text("Report", color = Color.White, fontWeight = FontWeight.Bold) }
+                                TextButton(onClick = runner::dismiss) { Text("Close", color = Color.White) }
+                            }
                             else TextButton(onClick = runner::stop) { Text("Stop", color = Color.White, fontWeight = FontWeight.Bold) }
                         }
                     }

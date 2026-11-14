@@ -64,6 +64,19 @@ class FlowRunner(
     private val results = ConcurrentHashMap<String, CompletableDeferred<Pair<Boolean, String>>>()
     private val started = AtomicInteger()
     private val finished = AtomicInteger()
+    private val downloads = AtomicInteger()
+    private val popups = AtomicInteger()
+
+    // Detailed trace of the last run, for the shareable report.
+    private val traceLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private var traceStart = 0L
+    private var lastFlow: Flow? = null
+
+    private fun trace(line: String) {
+        val t = (System.currentTimeMillis() - traceStart) / 100 / 10.0
+        traceLines += "[${t}s] $line"
+        if (traceLines.size > 3000) traceLines.removeAt(0)
+    }
 
     private val _status = MutableStateFlow<RunStatus?>(null)
     val status = _status.asStateFlow()
@@ -76,9 +89,20 @@ class FlowRunner(
 
     // Signals from the browser
     fun onPageStarted() { started.incrementAndGet() }
-    fun onPageFinished() { finished.incrementAndGet() }
+    fun onPageFinished() {
+        finished.incrementAndGet()
+        if (isRunning) trace("page loaded: ${host?.currentUrl}")
+    }
     fun onDownload() {
-        if (isRunning) _status.update { it?.copy(downloads = it.downloads + 1) }
+        downloads.incrementAndGet()
+        if (isRunning) {
+            trace("DOWNLOAD started")
+            _status.update { it?.copy(downloads = it.downloads + 1) }
+        }
+    }
+    fun onPopup(url: String?) {
+        popups.incrementAndGet()
+        if (isRunning) trace("pop-up opened (kept in background): ${url ?: "?"}")
     }
     fun onResult(id: String, ok: Boolean, data: String) {
         results.remove(id)?.complete(ok to data)
@@ -100,6 +124,10 @@ class FlowRunner(
             flow.steps.filter { it.type == StepType.ON_POPUP && it.sig != null }.forEach { put(it.sig) }
         }
         _status.value = RunStatus(flow.id, flow.name, 0, rows.size, "Starting…")
+        traceLines.clear()
+        traceStart = System.currentTimeMillis()
+        lastFlow = flow
+        trace("run started: ${rows.size} row(s)")
         job = scope.launch {
             // Wait for the browser to be ready.
             val ready = withTimeoutOrNull(10_000) { while (host == null) delay(100); true }
@@ -118,6 +146,7 @@ class FlowRunner(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        trace("ROW ${i + 1} FAILED: ${e.message}")
                         _status.update { it?.copy(failedRows = it.failedRows + 1) }
                         log(i + 1, "Row ${i + 1} failed: ${e.message}", false)
                         if (!flow.skipFailedRows) throw StepFailed("Stopped after a failed row")
@@ -179,6 +208,7 @@ class FlowRunner(
         while (pc < to) {
             val step = steps[pc]
             setStep("${pc + 1}/${steps.size} · ${step.description}")
+            trace("STEP ${pc + 1} ${step.type}: ${step.description}")
             when (step.type) {
                 StepType.OPEN -> {
                     val url = fillTemplate(step.value, row).ifBlank { row["url"].orEmpty() }
@@ -191,11 +221,17 @@ class FlowRunner(
                     if (step.nth && loop != null) {
                         // "Tap the next one": a new matching button each time round the loop.
                         val first = loop.done.length() == 0
-                        val key = action(step.copy(optional = true), "clickNext", row, wait = if (first) 45_000 else 8_000, done = loop.done, quiet = true)
-                        if (key.isBlank()) throw NoMoreItems()
-                        loop.done.put(key)
+                        if (!tapNext(step, row, loop.done, if (first) 45_000 else 8_000)) {
+                            if (first) diagnoseInto(step)
+                            throw NoMoreItems()
+                        }
                     } else {
-                        action(step, "click", row)
+                        try {
+                            action(step, "click", row)
+                        } catch (e: StepFailed) {
+                            diagnoseInto(step)
+                            throw e
+                        }
                     }
                 }
 
@@ -222,6 +258,7 @@ class FlowRunner(
                         rounds++
                     }
                     log(rowNo, "Loop ran $rounds time${if (rounds == 1) "" else "s"}", rounds > 0)
+                    body.firstOrNull { it.type == StepType.CLICK && it.nth }?.let { diagnoseInto(it) }
                     pc = end
                 }
 
@@ -241,16 +278,11 @@ class FlowRunner(
                         while (tapped < 500) {
                             if (listUrl != null && host?.currentUrl != listUrl) load(listUrl)
                             setStep("Tapping ${tapped + 1} · ${step.target}")
-                            val key = action(
-                                step.copy(optional = true), "clickNext", row,
-                                wait = if (tapped == 0) 45_000 else 6_000, done = doneKeys, quiet = true,
-                            )
-                            if (key.isBlank()) break
-                            doneKeys.put(key)
+                            if (!tapNext(step, row, doneKeys, if (tapped == 0) 45_000 else 6_000)) break
                             tapped++
-                            delay(600)
                         }
                         if (listUrl != null && host?.currentUrl != listUrl) load(listUrl)
+                        diagnoseInto(step)
                         if (tapped == 0 && !step.optional) throw StepFailed("Couldn't find any ${step.target}")
                         log(rowNo, "Tapped $tapped × ${step.target}", true)
                     }
@@ -313,6 +345,114 @@ class FlowRunner(
         }
     }
 
+    /**
+     * Taps the next matching button not tapped yet. If the tap only opened a pop-up (no download,
+     * same page), taps the same button once more — many download sites need two taps.
+     * Returns false when there's none left.
+     */
+    private suspend fun tapNext(step: FlowStep, row: Map<String, String>, doneKeys: JSONArray, wait: Long): Boolean {
+        val d0 = downloads.get()
+        val p0 = popups.get()
+        val urlBefore = host?.currentUrl
+        val key = action(step.copy(optional = true), "clickNext", row, wait = wait, done = doneKeys, quiet = true)
+        if (key.isBlank()) {
+            trace("  no more untapped matches")
+            return false
+        }
+        doneKeys.put(key)
+        delay(1_500)
+        var dl = downloads.get() - d0
+        val pop = popups.get() - p0
+        val moved = host?.currentUrl != urlBefore
+        trace("  tapped [${key.take(120)}] → downloads +$dl, pop-ups +$pop, page ${if (moved) "changed to ${host?.currentUrl}" else "same"}")
+        if (dl == 0 && pop > 0 && !moved) {
+            trace("  tap only opened a pop-up — tapping the same button again")
+            val again = action(step.copy(optional = true), "clickKey", row, wait = 4_000, key = key, quiet = true)
+            delay(1_500)
+            dl = downloads.get() - d0
+            trace("  second tap ${if (again.isEmpty() && downloads.get() == d0) "(button gone or no change)" else "done"} → downloads now +$dl")
+        }
+        delay(400)
+        return true
+    }
+
+    /** Adds a diagnosis of the open page for [step] to the report (what matched, what didn't and why). */
+    private suspend fun diagnoseInto(step: FlowStep) {
+        if (step.sig == null) return
+        val many = if (step.type == StepType.FOR_EACH_LINK) "links" else "all"
+        val data = try {
+            action(step.copy(optional = true), "diagnose", emptyMap(), wait = 3_000, many = many, quiet = true)
+        } catch (e: Exception) {
+            ""
+        }
+        trace("DIAGNOSIS for “${step.description}”:\n" + prettyDiagnosis(data))
+    }
+
+    /** "Share a report about this step": diagnoses it on the open page. */
+    suspend fun diagnoseReport(step: FlowStep, openUrl: String?): String {
+        if (isRunning) return "A flow is running — wait for it to finish."
+        val ready = withTimeoutOrNull(5_000) { while (host == null) delay(100); true }
+        if (ready == null) return "The browser isn't open."
+        val current = host?.currentUrl
+        if ((current == null || current.startsWith("about:")) && openUrl != null) {
+            try { load(openUrl) } catch (e: Exception) { return e.message ?: "Couldn't open the page" }
+        }
+        val many = if (step.type == StepType.FOR_EACH_LINK) "links" else "all"
+        val data = try {
+            action(step.copy(optional = true), "diagnose", emptyMap(), wait = 3_000, many = many, quiet = true)
+        } catch (e: Exception) {
+            ""
+        }
+        return "Step: ${step.type} — ${step.description}\nRecorded element: ${step.sig}\n\n" + prettyDiagnosis(data)
+    }
+
+    private fun prettyDiagnosis(data: String): String {
+        val o = runCatching { JSONObject(data) }.getOrNull() ?: return "  (couldn't read the page)"
+        val sb = StringBuilder()
+        sb.append("  page: ${o.optString("url")}  (${o.optString("title").take(60)})\n")
+        sb.append("  candidates looked at: ${o.optInt("candidates")}, matched: ${o.optInt("matchCount")}\n")
+        sb.append("  iframes: ${o.optJSONArray("iframes")}  shadow roots: ${o.optInt("shadowRoots")}  viewport: ${o.optString("viewport")}\n")
+        val m = o.optJSONArray("matches") ?: JSONArray()
+        sb.append("  MATCHES (${m.length()}):\n")
+        for (i in 0 until m.length()) {
+            val e = m.getJSONObject(i)
+            sb.append("   ${i + 1}. <${e.optString("tag")}> “${e.optString("text")}” score=${e.optInt("score")} class=\"${e.optString("cls")}\" href=${e.optString("href")}\n")
+            sb.append("      key=${e.optString("key")}\n")
+            if (i < 3) sb.append("      html=${e.optString("html")}\n")
+        }
+        val n = o.optJSONArray("nearMisses") ?: JSONArray()
+        sb.append("  NOT MATCHED but look related (${n.length()}):\n")
+        for (i in 0 until n.length()) {
+            val e = n.getJSONObject(i)
+            sb.append("   - <${e.optString("tag")}> “${e.optString("text")}” → ${e.optString("reason")}  class=\"${e.optString("cls")}\" href=${e.optString("href")}\n")
+            if (i < 8) sb.append("      html=${e.optString("html")}\n")
+        }
+        return sb.toString()
+    }
+
+    /** The report for the last run: flow definition, trace and diagnoses. */
+    fun reportBody(): String {
+        val f = lastFlow ?: return "No flow has run yet."
+        val sb = StringBuilder()
+        val st = _status.value
+        sb.append("FLOW: ${f.name}\n")
+        if (st != null) sb.append("RESULT: ${st.step} · ${st.okRows} rows ok, ${st.failedRows} failed, ${st.downloads} downloads\n")
+        sb.append("Rows in list: ${f.input.rows.size} (values not included)\n\nSTEPS:\n")
+        f.steps.forEachIndexed { i, step ->
+            val value = when {
+                step.secret -> "«password»"
+                step.type == StepType.TYPE && !step.value.contains("{{") -> "«typed text, ${step.value.length} chars»"
+                else -> step.value.take(200)
+            }
+            sb.append("${i + 1}. ${step.type}${if (step.nth) " (next one)" else ""}${if (step.optional) " (optional)" else ""}: ${step.description.take(120)}\n")
+            if (step.sig != null) sb.append("   element: ${step.sig}\n")
+            if (value.isNotBlank()) sb.append("   value: $value\n")
+        }
+        sb.append("\nTRACE:\n")
+        synchronized(traceLines) { traceLines.forEach { sb.append(it).append('\n') } }
+        return sb.toString()
+    }
+
     /** Index of the END_LOOP that closes the loop starting at [start] (or the end of the flow). */
     private fun loopEnd(steps: List<FlowStep>, start: Int, to: Int): Int {
         var depth = 0
@@ -334,6 +474,7 @@ class FlowRunner(
         many: String? = null,
         done: JSONArray? = null,
         quiet: Boolean = false,
+        key: String? = null,
     ): String {
         val h = host ?: throw StepFailed("Browser closed")
         val id = UUID.randomUUID().toString()
@@ -351,10 +492,16 @@ class FlowRunner(
             .put("index", index)
             .put("many", many ?: "")
             .put("done", done ?: JSONArray())
+            .put("key", key ?: "")
         val startedBefore = started.get()
         h.runScript("window.__haloFlow.run($cmd);")
+        val t0 = System.currentTimeMillis()
         val result = withTimeoutOrNull(waitMs + if (op == "clickAll") 600_000 else 10_000) { deferred.await() }
         results.remove(id)
+        if (op != "diagnose" && op != "exists") {
+            trace("  $op → ${if (result == null) "NO ANSWER (page changed or timed out)" else if (result.first) "ok" else "failed"}" +
+                "${result?.second?.takeIf { it.isNotBlank() }?.let { " (${it.take(100)})" } ?: ""} in ${System.currentTimeMillis() - t0}ms")
+        }
         if (result == null || !result.first) {
             if (step.optional) {
                 if (!quiet) log(0, "Skipped (not on this page): ${step.description}", true)
@@ -362,7 +509,7 @@ class FlowRunner(
             }
             throw StepFailed("Couldn't ${step.description.replaceFirstChar { it.lowercase() }}")
         }
-        if (op == "click" || op == "clickAll" || op == "clickNth" || op == "clickNext" || op == "select") settle(startedBefore)
+        if (op == "click" || op == "clickAll" || op == "clickNth" || op == "clickNext" || op == "clickKey" || op == "select") settle(startedBefore)
         return result.second
     }
 
@@ -402,6 +549,7 @@ class FlowRunner(
     private suspend fun load(url: String) {
         val h = host ?: throw StepFailed("Browser closed")
         val before = finished.get()
+        trace("open $url")
         h.loadUrl(url)
         if (!waitFor(60_000) { finished.get() > before }) throw StepFailed("Page didn't load: $url")
         delay(800)

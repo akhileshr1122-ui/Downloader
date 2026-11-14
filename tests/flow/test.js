@@ -81,6 +81,27 @@ function check(name, cond, extra) {
   const r4 = await run(p2, { id: 'm1', op: 'count', sig: { tag: 'a', text: 'download', cls: 'dl', href: 'https://example.com/f/#' } });
   check('mixed Download link + button counted together', r4.ok && r4.data === '3', JSON.stringify(r4));
 
+  // Diagnosis explains what matched and what didn't (and why)
+  const p3 = page(`<button class="dl">Download</button><button class="dl">Download</button>
+    <a class="other" href="https://m.example.com/x">Download from mirror</a>
+    <button class="dl" style="display:none">Download</button><span>Download speed: fast and free and unlimited for everyone who visits today</span>`);
+  const r5 = await run(p3, { id: 'd1', op: 'diagnose', sig: { tag: 'button', text: 'download', cls: 'dl' } });
+  let d = {};
+  try { d = JSON.parse(r5.data); } catch (e) {}
+  check('diagnose: 2 matches', d.matchCount === 2, 'matchCount=' + d.matchCount);
+  const reasons = (d.nearMisses || []).map((n) => n.reason);
+  check('diagnose: hidden button explained', reasons.some((r) => /hidden/.test(r)), JSON.stringify(reasons));
+
+  // Tap the same button again (first tap only opened a pop-up)
+  const p4 = page(`<table><tr><td>A</td><td><button class="dl">Download</button></td></tr><tr><td>B</td><td><button class="dl">Download</button></td></tr></table>`);
+  let taps = 0;
+  p4.w.document.querySelectorAll('button')[1].addEventListener('click', () => taps++);
+  const sig = { tag: 'button', text: 'download', cls: 'dl' };
+  const k1 = await run(p4, { id: 'k1', op: 'clickNext', sig, done: [] });
+  const k2 = await run(p4, { id: 'k2', op: 'clickNext', sig, done: [k1.data] });
+  const again = await run(p4, { id: 'k3', op: 'clickKey', sig, key: k2.data });
+  check('tap the same button again by its key', again.ok && taps === 2, 'taps=' + taps);
+
   console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
   process.exit(failures ? 1 : 0);
 })();
