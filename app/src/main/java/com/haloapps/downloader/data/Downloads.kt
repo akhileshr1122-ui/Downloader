@@ -16,6 +16,8 @@ data class DownloadRow(
     val total: Long,
     val reason: Int,
     val mediaType: String?,
+    val url: String = "",
+    val localUri: String = "",
 ) {
     val isDone get() = status == DownloadManager.STATUS_SUCCESSFUL
     val isFailed get() = status == DownloadManager.STATUS_FAILED
@@ -64,10 +66,14 @@ class Downloader(context: Context) {
 
     fun isTracked(id: Long) = id in ids()
 
-    fun enqueue(items: List<LinkItem>, folder: String, userAgent: String): Int {
+    fun enqueue(items: List<LinkItem>, folder: String, userAgent: String): Int =
+        enqueueIds(items, folder, userAgent).size
+
+    /** Starts the downloads and returns their ids. */
+    fun enqueueIds(items: List<LinkItem>, folder: String, userAgent: String): List<Long> {
+        val added = mutableListOf<Long>()
         val cookies = runCatching { CookieManager.getInstance() }.getOrNull()
         val list = ids()
-        var ok = 0
         for (item in items) {
             try {
                 val uri = Uri.parse(item.url)
@@ -82,14 +88,45 @@ class Downloader(context: Context) {
                 if (item.referer.isNotBlank()) req.addRequestHeader("Referer", item.referer)
                 cookies?.getCookie(item.url)?.takeIf { it.isNotBlank() }?.let { req.addRequestHeader("Cookie", it) }
                 item.mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }?.let { req.setMimeType(it) }
-                list.add(0, dm.enqueue(req))
-                ok++
+                val id = dm.enqueue(req)
+                list.add(0, id)
+                added += id
             } catch (_: Exception) {
                 // Bad URL or unsupported scheme — skip it.
             }
         }
         save(list.take(500))
-        return ok
+        return added
+    }
+
+    /**
+     * Tries a failed download again (same link, same file name and folder).
+     * Returns the new id, or null if it couldn't be restarted.
+     */
+    fun retry(row: DownloadRow, userAgent: String): Long? = try {
+        val uri = Uri.parse(row.url)
+        val local = Uri.parse(row.localUri).path.orEmpty()
+        val sub = local.substringAfter("/Download/", "").ifBlank { "Downloader/${uri.host}/${row.title}" }
+        val req = DownloadManager.Request(uri)
+            .setTitle(row.title)
+            .setDescription(row.description)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, sub)
+            .setAllowedOverMetered(true)
+            .setAllowedOverRoaming(true)
+        req.addRequestHeader("User-Agent", userAgent)
+        runCatching { CookieManager.getInstance().getCookie(row.url) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }?.let { req.addRequestHeader("Cookie", it) }
+        row.mediaType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }?.let { req.setMimeType(it) }
+        runCatching { dm.remove(row.id) }
+        val id = dm.enqueue(req)
+        val list = ids()
+        val at = list.indexOf(row.id)
+        if (at >= 0) list[at] = id else list.add(0, id)
+        save(list)
+        id
+    } catch (_: Exception) {
+        null
     }
 
     fun query(): List<DownloadRow> {
@@ -105,6 +142,8 @@ class Downloader(context: Context) {
             val iTotal = c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
             val iReason = c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)
             val iType = c.getColumnIndexOrThrow(DownloadManager.COLUMN_MEDIA_TYPE)
+            val iUri = c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI)
+            val iLocal = c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
                 rows[id] = DownloadRow(
@@ -116,6 +155,8 @@ class Downloader(context: Context) {
                     total = c.getLong(iTotal),
                     reason = c.getInt(iReason),
                     mediaType = c.getString(iType),
+                    url = c.getString(iUri).orEmpty(),
+                    localUri = c.getString(iLocal).orEmpty(),
                 )
             }
         }

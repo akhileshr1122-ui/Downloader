@@ -31,6 +31,7 @@ import com.haloapps.downloader.security.Verdict
 import com.haloapps.downloader.security.Protection
 import com.haloapps.downloader.security.QuarantinedFile
 import com.haloapps.downloader.security.ScanReport
+import com.haloapps.downloader.security.Fix
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -113,6 +114,18 @@ data class DeviceUi(
     val settingIssues get() = result?.checks.orEmpty().count { it.ok == false }
 }
 
+data class CleanerUi(
+    val running: Boolean = false,
+    val step: String = "",
+    val fraction: Float? = null,
+    val groups: List<com.haloapps.downloader.security.JunkGroup>? = null,
+    val selected: Set<String> = emptySet(),
+    val cleaning: Boolean = false,
+    val freedNote: String? = null,
+) {
+    val selectedSize get() = groups.orEmpty().flatMap { it.files }.filter { it.path in selected }.sumOf { it.size }
+}
+
 data class DownloadsUi(
     val rows: List<DownloadRow> = emptyList(),
     val reports: Map<Long, ScanReport> = emptyMap(),
@@ -131,6 +144,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope,
         downloadAll = { html, url, kinds -> downloadAllOnPage(html, url, kinds) },
         activeDownloads = { withContext(Dispatchers.IO) { downloader.query().count { it.isActive } } },
+        downloadRows = { withContext(Dispatchers.IO) { downloader.query() } },
+        retryDownload = { row -> withContext(Dispatchers.IO) { downloader.retry(row, userAgent) } },
     )
     private val recorded = mutableListOf<FlowStep>()
 
@@ -436,6 +451,77 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreOriginal(f: CleanedFile) = deviceAction(f.uri) { protection.restoreOriginal(f) }
     fun dismissCleaned(f: CleanedFile) = deviceAction(f.uri) { withContext(Dispatchers.IO) { protection.dismissCleaned(f) }; "Removed from list — the original backup was deleted" }
 
+    /** Bulk action on several threat files at once (from long-press selection). */
+    fun bulkFiles(paths: Set<String>, action: String) = deviceAction("bulk") {
+        val list = _device.value.fileThreats.filter { it.path in paths }
+        var ok = 0
+        var skipped = 0
+        for (t in list) {
+            when (action) {
+                "delete" -> deviceScanner.deleteFile(t)
+                "quarantine" -> deviceScanner.quarantineFile(t)
+                else -> if (t.report.fix == Fix.NONE) { skipped++; continue } else deviceScanner.cleanFile(t)
+            }
+            if (deviceScanner.load()?.files?.none { it.path == t.path } != false) ok++
+        }
+        val verb = when (action) { "delete" -> "Deleted"; "quarantine" -> "Quarantined"; else -> "Cleaned" }
+        "$verb $ok file${if (ok == 1) "" else "s"}" +
+            (if (skipped > 0) " · $skipped can't be cleaned (delete or quarantine them)" else "") +
+            (if (ok + skipped < list.size) " · ${list.size - ok - skipped} couldn't be changed" else "")
+    }
+
+    // ---------- Cleaner ----------
+
+    private val junk = com.haloapps.downloader.security.JunkCleaner(app)
+    private val _cleaner = MutableStateFlow(CleanerUi())
+    val cleaner = _cleaner.asStateFlow()
+    private var cleanerJob: kotlinx.coroutines.Job? = null
+
+    fun scanJunk() {
+        if (_cleaner.value.running) return
+        _cleaner.value = CleanerUi(running = true, step = "Starting…")
+        cleanerJob = viewModelScope.launch {
+            try {
+                val groups = junk.scan { step, f -> _cleaner.update { it.copy(step = step, fraction = f) } }
+                val pre = groups.filter { it.kind.preselect }.flatMap { g -> g.files.map { it.path } }.toSet()
+                _cleaner.update { it.copy(running = false, groups = groups, selected = pre, step = "") }
+            } catch (e: CancellationException) {
+                _cleaner.update { it.copy(running = false) }
+                throw e
+            } catch (e: Exception) {
+                _cleaner.update { it.copy(running = false, step = e.message ?: "Scan failed") }
+            }
+        }
+    }
+
+    fun cancelJunkScan() {
+        cleanerJob?.cancel()
+    }
+
+    fun setJunkSelected(paths: Collection<String>, on: Boolean) =
+        _cleaner.update { it.copy(selected = if (on) it.selected + paths else it.selected - paths.toSet()) }
+
+    fun cleanJunk() {
+        val st = _cleaner.value
+        val files = st.groups.orEmpty().flatMap { it.files }.filter { it.path in st.selected }
+        if (files.isEmpty() || st.cleaning) return
+        _cleaner.update { it.copy(cleaning = true) }
+        viewModelScope.launch {
+            val (n, bytes) = junk.clean(files)
+            val goneSet = files.map { it.path }.filter { !java.io.File(it).exists() }.toSet()
+            _cleaner.update { c ->
+                c.copy(
+                    cleaning = false,
+                    groups = c.groups?.mapNotNull { g -> g.copy(files = g.files.filter { it.path !in goneSet }).takeIf { it.files.isNotEmpty() } },
+                    selected = c.selected - goneSet,
+                    freedNote = "Freed ${com.haloapps.downloader.data.formatBytes(bytes)} · removed $n item${if (n == 1) "" else "s"}",
+                )
+            }
+            // Threats list may have pointed at some of these files.
+            if (goneSet.isNotEmpty()) refreshDevice()
+        }
+    }
+
     fun cleanAllFiles() = deviceAction("all") {
         val (ok, refused) = deviceScanner.cleanAll(onlyAuto = false)
         when {
@@ -673,8 +759,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?.let { if (it.category == Category.PAGE) it.copy(category = Category.OTHER) else it }
             ?: return toast("Couldn't download that.")
         viewModelScope.launch {
-            val n = withContext(Dispatchers.IO) { downloader.enqueue(listOf(item), folderFor(referer), userAgent) }
-            toast(if (n == 1) "Downloading ${item.fileName}" else "Couldn't start that download.")
+            val ids = withContext(Dispatchers.IO) { downloader.enqueueIds(listOf(item), folderFor(referer), userAgent) }
+            flowRunner.onQueued(ids)
+            if (!flowRunner.isRunning || ids.isEmpty()) toast(if (ids.size == 1) "Downloading ${item.fileName}" else "Couldn't start that download.")
         }
     }
 
@@ -691,8 +778,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         var item = FileTypes.refine(base, mime, disposition, length)
         if (item.category == Category.PAGE) item = item.copy(category = Category.OTHER)
         viewModelScope.launch {
-            val n = withContext(Dispatchers.IO) { downloader.enqueue(listOf(item), folderFor(referer), ua ?: userAgent) }
-            toast(if (n == 1) "Downloading ${item.fileName}" else "Couldn't start that download.")
+            val ids = withContext(Dispatchers.IO) { downloader.enqueueIds(listOf(item), folderFor(referer), ua ?: userAgent) }
+            flowRunner.onQueued(ids)
+            if (!flowRunner.isRunning || ids.isEmpty()) toast(if (ids.size == 1) "Downloading ${item.fileName}" else "Couldn't start that download.")
         }
     }
 
@@ -712,6 +800,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             _downloads.value = ui
+        }
+    }
+
+    /** Tries every failed download again. */
+    fun retryFailedDownloads() {
+        viewModelScope.launch {
+            val n = withContext(Dispatchers.IO) {
+                downloader.query().filter { it.isFailed }.count { downloader.retry(it, userAgent) != null }
+            }
+            toast(if (n == 0) "Nothing to retry" else "Trying $n download${if (n == 1) "" else "s"} again")
+            refreshDownloads()
         }
     }
 

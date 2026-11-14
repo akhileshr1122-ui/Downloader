@@ -24,7 +24,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -98,6 +106,22 @@ fun ProtectScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var appSheet by remember { mutableStateOf<String?>(null) }
     var fileSheet by remember { mutableStateOf<String?>(null) }
+    var showCleaner by remember { mutableStateOf(false) }
+    // Long-press selection: "f:<path>" for files, "a:<package>" for apps.
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val selecting = selected.isNotEmpty()
+
+    if (showCleaner) {
+        CleanerScreen(vm, onBack = { showCleaner = false }, modifier = modifier)
+        return
+    }
+    BackHandler(selecting) { selected = emptySet() }
+    // Drop selections for threats that are gone.
+    val liveIds = d.appThreats.map { "a:" + it.packageName } + d.fileThreats.map { "f:" + it.path }
+    if (selecting && selected.any { it !in liveIds }) selected = selected.filter { it in liveIds }.toSet()
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onProtectResume() }
 
@@ -115,7 +139,19 @@ fun ProtectScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val powerful = d.result?.apps.orEmpty().filter { it.powers.isNotEmpty() && it.verdict == Verdict.CLEAN }
     val cleanedPhoneFiles = d.cleaned.filter { it.originalPath != null }
 
-    LazyColumn(modifier, contentPadding = PaddingValues(bottom = 32.dp)) {
+    Box(modifier) {
+    LazyColumn(
+        Modifier.fillMaxSize().dragSelect(
+            state = listState,
+            scope = scope,
+            idOf = { key -> (key as? String)?.let { k -> when { k.startsWith("f") -> "f:" + k.drop(1); k.startsWith("a") -> "a:" + k.drop(1); else -> null } } },
+            order = { liveIds },
+            selected = { selected },
+            onChange = { selected = it },
+        ),
+        state = listState,
+        contentPadding = PaddingValues(bottom = if (selecting) 120.dp else 32.dp),
+    ) {
         item {
             Text(
                 "Protect",
@@ -125,6 +161,16 @@ fun ProtectScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             )
         }
         item { StatusCard(d, onScan = vm::startDeviceScan, onCancel = vm::cancelDeviceScan) }
+        item {
+            Notice(
+                icon = Icons.Rounded.CleaningServices,
+                tint = Green,
+                title = "Cleaner",
+                text = "Free up space: leftover installers, caches, temp files, empty folders, duplicates and big files.",
+                button = "Open",
+                onClick = { showCleaner = true },
+            )
+        }
 
         if (!d.hasFileAccess) {
             item {
@@ -141,12 +187,34 @@ fun ProtectScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         // Threats
         if (d.threatCount > 0) {
-            item { Header("Threats") }
+            item {
+                Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Header("Threats") }
+                    if (selecting) {
+                        TextButton(onClick = { selected = if (selected.size == liveIds.size) emptySet() else liveIds.toSet() }, modifier = Modifier.padding(top = 14.dp)) {
+                            Text(if (selected.size == liveIds.size) "Select none" else "Select all")
+                        }
+                    } else {
+                        Text(
+                            "Long-press to select",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 24.dp, bottom = 6.dp, end = 12.dp),
+                        )
+                    }
+                }
+            }
             items(d.appThreats, key = { "a" + it.packageName }) { r ->
-                AppRow(r, d.busyItem == r.packageName) { appSheet = r.packageName }
+                val id = "a:" + r.packageName
+                AppRow(r, d.busyItem == r.packageName, if (selecting) id in selected else null) {
+                    if (selecting) selected = selected.toggle(id) else appSheet = r.packageName
+                }
             }
             items(d.fileThreats, key = { "f" + it.path }) { t ->
-                ThreatFileRow(t, d.busyItem == t.path) { fileSheet = t.path }
+                val id = "f:" + t.path
+                ThreatFileRow(t, d.busyItem == t.path || (d.busyItem == "bulk" && id in selected), if (selecting) id in selected else null) {
+                    if (selecting) selected = selected.toggle(id) else fileSheet = t.path
+                }
             }
             if (d.fileThreats.any { it.report.fix != Fix.NONE }) {
                 item {
@@ -251,6 +319,73 @@ fun ProtectScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
             )
         }
+    }
+
+    // Actions for the selected threats.
+    androidx.compose.animation.AnimatedVisibility(
+        visible = selecting,
+        modifier = Modifier.align(Alignment.BottomCenter),
+        enter = androidx.compose.animation.slideInVertically { it },
+        exit = androidx.compose.animation.slideOutVertically { it },
+    ) {
+        val files = selected.filter { it.startsWith("f:") }.map { it.drop(2) }.toSet()
+        val apps = selected.filter { it.startsWith("a:") }.map { it.drop(2) }
+        val cleanable = d.fileThreats.count { it.path in files && it.report.fix != Fix.NONE }
+        val busy = d.busyItem != null
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.inverseSurface,
+            shadowElevation = 8.dp,
+            modifier = Modifier.padding(12.dp).fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${selected.size} selected",
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+                    )
+                    IconButton(onClick = { selected = emptySet() }) {
+                        Icon(Icons.Rounded.Close, "Cancel", tint = MaterialTheme.colorScheme.inverseOnSurface)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (files.isNotEmpty()) {
+                        SelAction(Icons.Rounded.Delete, "Delete", Red, !busy, Modifier.weight(1f)) { confirmDelete = true }
+                        SelAction(Icons.Rounded.Lock, "Quarantine", Orange, !busy, Modifier.weight(1f)) {
+                            vm.bulkFiles(files, "quarantine"); selected = selected - files.map { "f:$it" }.toSet()
+                        }
+                        if (cleanable > 0) SelAction(Icons.Rounded.AutoFixHigh, "Clean $cleanable", Green, !busy, Modifier.weight(1f)) {
+                            vm.bulkFiles(files, "clean")
+                        }
+                    }
+                    if (apps.isNotEmpty()) SelAction(Icons.Rounded.Delete, "Uninstall ${apps.size}", Red, true, Modifier.weight(1f)) {
+                        // Android asks you to confirm each one.
+                        apps.forEach { pkg -> runCatching { context.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+                        selected = selected - apps.map { "a:$it" }.toSet()
+                    }
+                }
+            }
+        }
+    }
+    }
+
+    if (confirmDelete) {
+        val files = selected.filter { it.startsWith("f:") }.map { it.drop(2) }.toSet()
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete ${files.size} file${if (files.size == 1) "" else "s"}?") },
+            text = { Text("They'll be removed from your phone for good. Choose Quarantine instead if you might want them back.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.bulkFiles(files, "delete")
+                    selected = selected - files.map { "f:$it" }.toSet()
+                    confirmDelete = false
+                }) { Text("Delete", color = Red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
     }
 
     // App details
@@ -428,12 +563,16 @@ private fun rememberAppIcon(pkg: String): ImageBitmap? {
 }
 
 @Composable
-private fun AppRow(r: AppReport, busy: Boolean, onClick: () -> Unit) {
+private fun AppRow(r: AppReport, busy: Boolean, checked: Boolean? = null, onClick: () -> Unit) {
     val icon = rememberAppIcon(r.packageName)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth()
+            .background(if (checked == true) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else Color.Transparent)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        SelectDot(checked == true, checked != null)
+        if (checked != null) Spacer(Modifier.width(12.dp))
         Box(Modifier.size(42.dp)) {
             if (icon != null) Image(icon, null, Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)))
             else IconTile(Icons.Rounded.Settings, MaterialTheme.colorScheme.onSurfaceVariant)
@@ -461,11 +600,15 @@ private fun AppRow(r: AppReport, busy: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ThreatFileRow(t: FileThreat, busy: Boolean, onClick: () -> Unit) {
+private fun ThreatFileRow(t: FileThreat, busy: Boolean, checked: Boolean? = null, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth()
+            .background(if (checked == true) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else Color.Transparent)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        SelectDot(checked == true, checked != null)
+        if (checked != null) Spacer(Modifier.width(12.dp))
         IconTile(Icons.AutoMirrored.Rounded.InsertDriveFile, t.report.verdict.color())
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -642,5 +785,21 @@ private fun openFix(context: Context, id: String) {
     }
     for (i in intents) {
         if (runCatching { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
+    }
+}
+
+private fun Set<String>.toggle(id: String) = if (id in this) this - id else this + id
+
+@Composable
+private fun SelAction(icon: ImageVector, label: String, tint: Color, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, tint = if (enabled) tint else Color.Gray, modifier = Modifier.size(22.dp))
+        Text(label, color = MaterialTheme.colorScheme.inverseOnSurface, style = MaterialTheme.typography.labelMedium, maxLines = 1)
     }
 }

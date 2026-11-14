@@ -355,7 +355,15 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                         if (request.isForMainFrame) showBlocked("Blocked the page from opening another app")
                         return true
                     }
-                    if (!request.isForMainFrame || request.isRedirect) return false
+                    if (!request.isForMainFrame) return false
+                    // A direct file link (not an image to look at): download it without opening it first,
+                    // so one-time links aren't used up before the real download starts.
+                    if (automating() || keepPage[0]) directFile(target)?.let { item ->
+                        vm.downloadUrl(target, item.fileName, view.url ?: target)
+                        hooks.afterDownload()
+                        return true
+                    }
+                    if (request.isRedirect) return false
                     if (keepPage[0] && view.url != null && !BrowserGuard.sameSite(view.url, target)) {
                         hooks.park(target)
                         return true
@@ -506,11 +514,21 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val scheme = request.url.scheme?.lowercase()
-                    return scheme != "http" && scheme != "https"
+                    if (scheme != "http" && scheme != "https") return true
+                    val u = request.url.toString()
+                    if (request.isForMainFrame && !downloaded) directFile(u)?.let { item ->
+                        downloaded = true
+                        if (firstUrl == null) firstUrl = u
+                        vm.downloadUrl(u, item.fileName, webView.url ?: u)
+                        hooks.afterDownload()
+                        view.post { closeBackground() }
+                        return true
+                    }
+                    return false
                 }
 
                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                    if (url.startsWith("about:")) return
+                    if (url.startsWith("about:") || downloaded) return
                     val uri = Uri.parse(url)
                     if (firstUrl == null) {
                         firstUrl = url
@@ -625,6 +643,14 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     hooks.park = park@{ url ->
         if (BrowserGuard.isBlocked(Uri.parse(url))) {
             runner.onPopup(url)
+            return@park
+        }
+        // A direct file link (e.g. ".../tunnel?filename=song.mp3"): hand it straight to the downloader.
+        // Opening it in a page first uses up one-time links, and the real download then fails (410).
+        directFile(url)?.let { item ->
+            runner.onParked(url)
+            vm.downloadUrl(url, item.fileName, webView.url ?: url)
+            hooks.afterDownload()
             return@park
         }
         parkedSince.keys.filter { it !in parked }.forEach { parkedSince.remove(it) }
@@ -899,7 +925,7 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                                     color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    if (st.finished) "${st.step} · ${st.okRows} done, ${st.failedRows} failed, ${st.downloads} downloads" else st.step,
+                                    if (st.finished) "${st.step} · ${st.okRows} done, ${st.failedRows} failed, ${st.downloads} downloads${if (st.failedDownloads > 0) " (${st.failedDownloads} failed — see Files)" else ""}" else st.step,
                                     color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -1253,4 +1279,9 @@ private fun captureThumb(context: Context, webView: WebView, json: String, done:
     } catch (_: Exception) {
         done("")
     }
+}
+
+/** A link that is clearly a file to save (audio, video, documents, archives, apps…), not a page or an image. */
+private fun directFile(url: String) = FileTypes.itemFor(url, "", "")?.takeIf {
+    it.category != Category.PAGE && it.category != Category.LINK && it.category != Category.IMAGE
 }

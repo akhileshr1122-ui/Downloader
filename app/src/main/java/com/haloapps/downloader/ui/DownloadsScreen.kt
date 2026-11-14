@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
@@ -109,6 +111,29 @@ fun DownloadsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             }
         }
         item { ProtectionBanner(ui.rows.count { it.isDone }, threats, appState.autoScan) }
+        ui.rows.count { it.isFailed }.takeIf { it > 0 }?.let { failed ->
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "$failed download${if (failed == 1) "" else "s"} failed",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = vm::retryFailedDownloads) {
+                            Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry all")
+                        }
+                    }
+                }
+            }
+        }
 
         if (ui.rows.isEmpty() && ui.cleaned.none { it.originalPath == null } && ui.quarantined.isEmpty()) {
             item {

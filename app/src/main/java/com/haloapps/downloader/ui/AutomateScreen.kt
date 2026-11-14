@@ -217,7 +217,7 @@ private fun RunCard(st: RunStatus, onStop: () -> Unit, onClose: () -> Unit, onSh
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            "${st.okRows} done · ${st.failedRows} failed · ${st.downloads} downloads",
+            "${st.okRows} done · ${st.failedRows} failed · ${st.downloads} downloads" + if (st.failedDownloads > 0) " · ${st.failedDownloads} downloads failed" else "",
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(top = 4.dp),
         )

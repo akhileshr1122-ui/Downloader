@@ -42,6 +42,8 @@ data class RunStatus(
     val okRows: Int = 0,
     val failedRows: Int = 0,
     val downloads: Int = 0,
+    /** Downloads from this run that failed even after trying again. */
+    val failedDownloads: Int = 0,
     val log: List<LogLine> = emptyList(),
     val finished: Boolean = false,
 )
@@ -70,7 +72,47 @@ class FlowRunner(
     private val downloadAll: suspend (html: String, pageUrl: String, kinds: String) -> Int,
     /** How many of the app's downloads are still waiting or downloading. */
     private val activeDownloads: suspend () -> Int = { 0 },
+    /** The app's download list (to spot downloads from this run that failed). */
+    private val downloadRows: suspend () -> List<com.haloapps.downloader.data.DownloadRow> = { emptyList() },
+    /** Starts a failed download again; returns the new id. */
+    private val retryDownload: suspend (com.haloapps.downloader.data.DownloadRow) -> Long? = { null },
 ) {
+    // Downloads started during the current run, and the ones already tried again.
+    private val runIds = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
+    private val retried = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
+
+    fun onQueued(ids: List<Long>) {
+        if (isRunning) runIds += ids
+    }
+
+    /** Failed downloads of this run: try each once more, then report the ones that still fail. */
+    private suspend fun settleFailedDownloads() {
+        repeat(2) { pass ->
+            val failed = runCatching { downloadRows() }.getOrDefault(emptyList())
+                .filter { it.id in runIds && it.isFailed }
+            val fresh = failed.filter { it.id !in retried }
+            if (pass == 0 && fresh.isNotEmpty()) {
+                trace("${fresh.size} download(s) failed — trying them again")
+                for (r in fresh) {
+                    trace("  retry ${r.title} (${r.statusText})")
+                    val id = retryDownload(r)
+                    runIds -= r.id
+                    if (id != null) { runIds += id; retried += id }
+                }
+                waitUntilIdle("retried downloads to finish", includeDownloads = true)
+            } else {
+                if (failed.isNotEmpty()) {
+                    trace("DOWNLOADS FAILED: ${failed.size}")
+                    for (r in failed) {
+                        trace("  FAILED ${r.title} — ${r.statusText} — ${r.url.take(160)}")
+                        log(0, "Download failed: ${r.title} (${r.statusText.removePrefix("Failed · ")})", false)
+                    }
+                }
+                _status.update { it?.copy(failedDownloads = failed.size) }
+                return
+            }
+        }
+    }
     private var host: FlowHost? = null
     private var job: Job? = null
     /** Pop-up rules for the current run, sent with every page action. */
@@ -152,6 +194,8 @@ class FlowRunner(
             flow.steps.filter { it.type == StepType.ON_POPUP && it.sig != null }.forEach { put(it.sig) }
         }
         _status.value = RunStatus(flow.id, flow.name, 0, rows.size, "Starting…")
+        runIds.clear()
+        retried.clear()
         traceLines.clear()
         traceStart = System.currentTimeMillis()
         keepDepth = 0
@@ -182,10 +226,12 @@ class FlowRunner(
                     }
                 }
                 waitUntilIdle("downloads to finish", includeDownloads = true)
+                settleFailedDownloads()
                 _status.update { it?.copy(finished = true, step = "Finished") }
             } catch (e: CancellationException) {
                 _status.update { it?.copy(finished = true, step = "Stopped") }
             } catch (e: Exception) {
+                runCatching { settleFailedDownloads() }
                 _status.update { it?.copy(finished = true, step = e.message ?: "Stopped") }
             }
         }
@@ -645,7 +691,7 @@ class FlowRunner(
         val sb = StringBuilder()
         val st = _status.value
         sb.append("FLOW: ${f.name}\n")
-        if (st != null) sb.append("RESULT: ${st.step} · ${st.okRows} rows ok, ${st.failedRows} failed, ${st.downloads} downloads\n")
+        if (st != null) sb.append("RESULT: ${st.step} · ${st.okRows} rows ok, ${st.failedRows} failed, ${st.downloads} downloads${if (st.failedDownloads > 0) ", ${st.failedDownloads} downloads failed" else ""}\n")
         sb.append("Rows in list: ${f.input.rows.size} (values not included)\n\nSTEPS:\n")
         f.steps.forEachIndexed { i, step ->
             val value = when {

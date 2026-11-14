@@ -137,3 +137,12 @@ Tech: Kotlin, Jetpack Compose, OkHttp, jsoup, WorkManager, Android DownloadManag
 
 ### Runs in the background
 Flows keep running when you switch to another app or turn the screen off. A "Halo is running…" notification shows progress and has a Stop button, and you get a notification when the run ends. While a flow runs, the page is told it's still on screen, so sites don't pause their queues.
+
+### Downloads that fail
+Direct file links that a site opens (like one-time "tunnel" links) now go straight to the downloader instead of being opened in a hidden page first, which used them up and caused "server said 410". Failed downloads from a flow are tried once more automatically, listed in the run report, and the Files tab has **Retry all**.
+
+### Select many threats
+On Protect, long-press a threat and drag up or down to select a range (the list scrolls near the edges). Then Delete, Quarantine, Clean, or Uninstall the selected apps.
+
+### Cleaner
+Protect → Cleaner finds leftover installers (marks ones already installed), thumbnail caches, temp/log files, empty folders, Halo's cache, exact duplicates (one copy always kept) and files over 100 MB. Safe kinds are ticked for you; duplicates and large files are for you to pick. Long-press and drag works here too.

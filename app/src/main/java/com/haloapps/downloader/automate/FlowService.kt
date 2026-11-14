@@ -114,7 +114,7 @@ class FlowService : Service() {
         val n = NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("“${st.flowName}” ${if (st.step.startsWith("Stopped")) "stopped" else "finished"}")
-            .setContentText("${st.downloads} downloads · ${st.okRows} done, ${st.failedRows} failed")
+            .setContentText("${st.downloads} downloads${if (st.failedDownloads > 0) " (${st.failedDownloads} failed)" else ""} · ${st.okRows} done, ${st.failedRows} failed")
             .setContentIntent(openApp())
             .setAutoCancel(true)
             .build()
