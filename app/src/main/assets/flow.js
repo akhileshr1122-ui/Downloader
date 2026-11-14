@@ -324,6 +324,25 @@
     };
   }
 
+  // Reveal more of a long list: scroll the page and any scrolling box around the last tapped
+  // button, and press a "Load more" / "Show more" button if there is one.
+  var MORE_TEXT = /^(load|show|view|see) (more|all)|^more (results|tracks|songs|items)$|^load more/i;
+  function loadMore() {
+    try { window.scrollBy(0, Math.max(300, innerHeight * 0.9)); } catch (e) {}
+    var done = document.querySelectorAll('[data-halo-done="1"]');
+    var last = done.length ? done[done.length - 1] : null;
+    for (var cur = last && last.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+      if (cur.scrollHeight > cur.clientHeight + 10) {
+        var oy = getComputedStyle(cur).overflowY;
+        if (oy === 'auto' || oy === 'scroll') { cur.scrollTop += Math.max(200, cur.clientHeight * 0.9); break; }
+      }
+    }
+    var btns = document.querySelectorAll('button,a,[role=button]');
+    for (var i = 0; i < btns.length; i++) {
+      if (visible(btns[i]) && enabled(btns[i]) && MORE_TEXT.test(text(btns[i]))) { realClick(btns[i]); break; }
+    }
+  }
+
   var previewMarks = [];
   function preview(list) {
     previewMarks.forEach(function (m) { m.remove(); });
@@ -460,7 +479,9 @@
 
       case 'clickNext':
         // The next matching button Halo hasn't tapped yet (survives buttons changing or vanishing).
+        // If none are left on screen, scroll down / press "Load more" so long lists keep going.
         var doneKeys = cmd.done || [];
+        var lastMore = Date.now();
         waitUntil(function () {
           var l = allLike(s), seen = {};
           for (var i = 0; i < l.length; i++) {
@@ -469,6 +490,7 @@
             if (seen[k] > 1) k += '#' + seen[k];
             if (doneKeys.indexOf(k) < 0 && l[i].getAttribute('data-halo-done') !== '1' && enabled(l[i])) return { el: l[i], key: k };
           }
+          if (Date.now() - lastMore > 900) { lastMore = Date.now(); loadMore(); }
           return null;
         }, cmd.wait, function (r) {
           if (!r) return done(cmd.id, false, 'none left');

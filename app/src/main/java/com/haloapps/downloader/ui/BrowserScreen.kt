@@ -153,6 +153,10 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
     val lastDownloadTap = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     // A pop-up you triggered, kept open out of sight so the site's "open this first" check passes.
     var bgView by remember { mutableStateOf<WebView?>(null) }
+    // Pages a tap tried to send us to while Halo works through a list: loaded out of sight so the
+    // list page keeps its state (several at once — each finishes its own download).
+    val parked = remember { androidx.compose.runtime.mutableStateListOf<WebView>() }
+    val keepPage = remember { booleanArrayOf(false) }
     var bgUrl by remember { mutableStateOf<String?>(null) }
     fun recentTouch(ms: Long) = SystemClock.uptimeMillis() - lastTouch[0] < ms
 
@@ -350,6 +354,10 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                         return true
                     }
                     if (!request.isForMainFrame || request.isRedirect) return false
+                    if (keepPage[0] && view.url != null && !BrowserGuard.sameSite(view.url, target)) {
+                        hooks.park(target)
+                        return true
+                    }
                     if (BrowserGuard.isBlocked(request.url)) {
                         showBlocked("Blocked an ad redirect")
                         return true
@@ -612,6 +620,40 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         }
     }
     hooks.recording = { vm.state.value.recording }
+    hooks.park = park@{ url ->
+        if (BrowserGuard.isBlocked(Uri.parse(url))) {
+            runner.onPopup(url)
+            return@park
+        }
+        val v = WebView(context)
+        v.settings.javaScriptEnabled = true
+        v.settings.domStorageEnabled = true
+        v.settings.mediaPlaybackRequiresUserGesture = true
+        v.settings.javaScriptCanOpenWindowsAutomatically = false
+        CookieManager.getInstance().setAcceptThirdPartyCookies(v, true)
+        v.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                if (BrowserGuard.isBlocked(request.url)) BrowserGuard.blockedResponse() else null
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val sch = request.url.scheme?.lowercase()
+                return sch != "http" && sch != "https"
+            }
+        }
+        v.setDownloadListener { dUrl, ua, cd, mime, len ->
+            if (dUrl.startsWith("http")) {
+                vm.downloadFromBrowser(dUrl, ua, cd, mime, len, url)
+                hooks.afterDownload()
+            }
+            // Done with this page soon after its download starts.
+            v.postDelayed({ if (parked.remove(v)) runCatching { v.destroy() } }, 5_000)
+        }
+        v.loadUrl(url)
+        parked += v
+        while (parked.size > 6) parked.removeAt(0).let { old -> runCatching { old.destroy() } }
+        v.postDelayed({ if (parked.remove(v)) runCatching { v.destroy() } }, 3 * 60_000L)
+        runner.onPopup("(page kept in background) $url")
+    }
     hooks.beginDownload = { p ->
         if (p.url.startsWith("blob:") || p.url.startsWith("data:")) {
             // The page built this file itself: read it out of the page in pieces and save it.
@@ -669,6 +711,8 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
     DisposableEffect(Unit) {
         onDispose {
+            parked.forEach { runCatching { it.destroy() } }
+            parked.clear()
             closeBackground()
             webView.stopLoading()
             webView.destroy()
@@ -700,6 +744,8 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 webView.loadUrl(url)
             }
             override fun goBack() { if (webView.canGoBack()) webView.goBack() }
+            override val canGoBack: Boolean get() = webView.canGoBack()
+            override fun setKeepPage(on: Boolean) { keepPage[0] = on }
             override fun runScript(js: String) = webView.evaluateJavascript("$flowScript;$js", null)
             override fun pageHtml(callback: (String) -> Unit) {
                 webView.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { r ->
@@ -852,6 +898,9 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
+                parked.forEach { pv ->
+                    key(pv) { AndroidView(factory = { pv }, modifier = Modifier.size(2.dp).alpha(0f)) }
+                }
                 bgView?.let { bg ->
                     key(bg) {
                         AndroidView(factory = { bg }, modifier = Modifier.size(2.dp).alpha(0f))
@@ -1137,6 +1186,7 @@ private class BrowserHooks {
     var thumb: (json: String, done: (String) -> Unit) -> Unit = { _, done -> done("") }
     var pickKind: () -> String? = { null }
     var beginDownload: (PendingDownload) -> Unit = {}
+    var park: (String) -> Unit = {}
 }
 
 

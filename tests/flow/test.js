@@ -16,6 +16,7 @@ function page(html) {
   w.CSS = { escape: (s) => s };
   w.document.elementFromPoint = () => null;
   w.innerWidth = 400; w.innerHeight = 800;
+  w.scrollBy = () => {};
   const results = {};
   w.B = { flowResult: (t, id, ok, data) => { results[id] = { ok, data }; }, flowRecord() {}, flowPicked() {} };
   try { w.eval(src); } catch (e) { console.log('LOAD ERROR', e.message); }
@@ -126,6 +127,32 @@ function check(name, cond, extra) {
   check('spotsaver: taps all 5 track buttons in order', order.join(',') === '1,2,3,4,5', 'order=' + order.join(','));
   check('spotsaver: never taps the search form button', !searchTapped);
   check('spotsaver: each track gets its own key', new Set(keys).size === keys.length && keys.every((k) => /song/.test(k)), JSON.stringify(keys.slice(0, 2)));
+
+  // Long list: only 3 rows shown until "Load more" is pressed (like a 75-song playlist)
+  const p6 = page(`<div id="list"></div><button id="more">Load more</button>`);
+  const list = p6.w.document.getElementById('list');
+  let shown = 0;
+  const tappedLong = [];
+  const addRows = (n) => {
+    for (let i = 0; i < n && shown < 9; i++) {
+      shown++;
+      const n2 = shown;
+      const row = p6.w.document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = `<p>Song ${n2}</p><div class="act"><button class="dl">Download</button></div>`;
+      row.querySelector('button').addEventListener('click', () => tappedLong.push(n2));
+      list.appendChild(row);
+    }
+  };
+  addRows(3);
+  p6.w.document.getElementById('more').addEventListener('click', () => addRows(3));
+  const keys6 = [];
+  for (let k = 0; k < 12; k++) {
+    const r = await run(p6, { id: 'lm' + k, op: 'clickNext', sig: { tag: 'button', text: 'download', cls: 'dl' }, done: keys6, wait: 4000 });
+    if (!r.ok) break;
+    keys6.push(r.data);
+  }
+  check('long list: presses Load more and taps all 9', tappedLong.join(',') === '1,2,3,4,5,6,7,8,9', 'tapped=' + tappedLong.join(','));
 
   console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
   process.exit(failures ? 1 : 0);

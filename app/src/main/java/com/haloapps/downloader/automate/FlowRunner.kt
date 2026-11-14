@@ -21,6 +21,9 @@ interface FlowHost {
     val currentUrl: String?
     fun loadUrl(url: String)
     fun goBack()
+    val canGoBack: Boolean
+    /** While on, a tap that tries to send the page to another site opens it in a hidden background page instead. */
+    fun setKeepPage(on: Boolean)
     /** Runs JavaScript in the page (the flow script is injected first). */
     fun runScript(js: String)
     fun pageHtml(callback: (String) -> Unit)
@@ -221,7 +224,7 @@ class FlowRunner(
                     if (step.nth && loop != null) {
                         // "Tap the next one": a new matching button each time round the loop.
                         val first = loop.done.length() == 0
-                        if (!tapNext(step, row, loop.done, if (first) 45_000 else 8_000)) {
+                        if (!tapNext(step, row, loop.done, if (first) 45_000 else 12_000)) {
                             if (first) diagnoseInto(step)
                             throw NoMoreItems()
                         }
@@ -248,7 +251,7 @@ class FlowRunner(
                     val startUrl = host?.currentUrl
                     var rounds = 0
                     while (rounds < max) {
-                        if (rounds > 0 && spec.returnToPage && startUrl != null && host?.currentUrl != startUrl) load(startUrl)
+                        if (rounds > 0 && spec.returnToPage && startUrl != null && host?.currentUrl != startUrl) returnTo(startUrl)
                         setStep("Loop round ${rounds + 1}" + (spec.times?.let { " of $it" } ?: ""))
                         try {
                             execute(steps, pc + 1, end, row, rowNo, ctx)
@@ -276,12 +279,12 @@ class FlowRunner(
                         val doneKeys = JSONArray()
                         var tapped = 0
                         while (tapped < 500) {
-                            if (listUrl != null && host?.currentUrl != listUrl) load(listUrl)
+                            if (listUrl != null && host?.currentUrl != listUrl) returnTo(listUrl)
                             setStep("Tapping ${tapped + 1} · ${step.target}")
-                            if (!tapNext(step, row, doneKeys, if (tapped == 0) 45_000 else 6_000)) break
+                            if (!tapNext(step, row, doneKeys, if (tapped == 0) 45_000 else 12_000)) break
                             tapped++
                         }
-                        if (listUrl != null && host?.currentUrl != listUrl) load(listUrl)
+                        if (listUrl != null && host?.currentUrl != listUrl) returnTo(listUrl)
                         diagnoseInto(step)
                         if (tapped == 0 && !step.optional) throw StepFailed("Couldn't find any ${step.target}")
                         log(rowNo, "Tapped $tapped × ${step.target}", true)
@@ -354,9 +357,16 @@ class FlowRunner(
         val d0 = downloads.get()
         val p0 = popups.get()
         val urlBefore = host?.currentUrl
-        val key = action(step.copy(optional = true), "clickNext", row, wait = wait, done = doneKeys, quiet = true)
+        host?.setKeepPage(true)
+        val key = try {
+            action(step.copy(optional = true), "clickNext", row, wait = wait, done = doneKeys, quiet = true)
+        } catch (e: Exception) {
+            host?.setKeepPage(false)
+            throw e
+        }
         if (key.isBlank()) {
-            trace("  no more untapped matches")
+            host?.setKeepPage(false)
+            trace("  no more untapped matches (after scrolling / load more)")
             return false
         }
         doneKeys.put(key)
@@ -373,7 +383,25 @@ class FlowRunner(
             trace("  second tap ${if (again.isEmpty() && downloads.get() == d0) "(button gone or no change)" else "done"} → downloads now +$dl")
         }
         delay(400)
+        host?.setKeepPage(false)
         return true
+    }
+
+    /**
+     * Gets back to the list page after a tap moved away. Uses Back first, because many sites keep
+     * their list only in the open page (reloading it comes back empty); reloads only if that fails.
+     */
+    private suspend fun returnTo(url: String) {
+        val h = host ?: return
+        if (h.canGoBack) {
+            val before = finished.get()
+            trace("going back to the list")
+            h.goBack()
+            waitFor(15_000) { finished.get() > before || h.currentUrl == url }
+            delay(800)
+            if (h.currentUrl == url) return
+        }
+        load(url)
     }
 
     /** Adds a diagnosis of the open page for [step] to the report (what matched, what didn't and why). */
