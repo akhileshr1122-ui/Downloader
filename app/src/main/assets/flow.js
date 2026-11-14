@@ -184,8 +184,10 @@
 
   function candidates(s) {
     var sel = s.tag || 'a,button';
-    if (/^(a|button|input)$/.test(sel)) sel = 'a,button,input[type=button],input[type=submit],[role=button]';
-    if (/^(a|button|div|span|li|img)$/.test(sel)) sel += ',[role=button],input[type=button],input[type=submit]';
+    // Links and buttons can stand in for each other ("Download" link vs "Download" button).
+    // Form fields (inputs, checkboxes, selects) are only ever matched against their own tag.
+    if (/^(a|button)$/.test(sel)) sel = 'a,button,input[type=button],input[type=submit],[role=button]';
+    else if (/^(div|span|li|img)$/.test(sel)) sel += ',[role=button],input[type=button],input[type=submit]';
     return Array.prototype.slice.call(document.querySelectorAll(sel)).filter(function (el) {
       return !(el.classList && el.classList.contains('halo-dl'));
     });

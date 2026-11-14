@@ -15,6 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test page scripts (taps, typing, tap-every)
+        run: |
+          for f in app/src/main/assets/*.js; do node --check "$f"; done
+          cd tests/flow && npm install --no-audit --no-fund --silent && npm test
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

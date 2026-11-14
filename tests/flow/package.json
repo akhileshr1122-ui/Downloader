@@ -1,0 +1,7 @@
+{
+  "name": "halo-flow-tests",
+  "private": true,
+  "description": "Behaviour tests for the page scripts Halo injects (run in a fake page with jsdom)",
+  "scripts": { "test": "node test.js ../../app/src/main/assets/flow.js" },
+  "devDependencies": { "jsdom": "^24.0.0" }
+}

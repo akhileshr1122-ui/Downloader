@@ -1,0 +1,86 @@
+// Behaviour test for flow.js in a fake page (jsdom). Run: node test.js /path/to/flow.js
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const src = fs.readFileSync(process.argv[2], 'utf8').split('__BRIDGE__').join('B').split('__TOKEN__').join('t');
+
+function page(html) {
+  const dom = new JSDOM(`<!doctype html><body>${html}</body>`, { runScripts: 'outside-only', url: 'https://example.com/list' });
+  const w = dom.window;
+  // jsdom has no layout: give every element a size, and add missing APIs.
+  w.Element.prototype.getBoundingClientRect = function () {
+    const hidden = this.style && this.style.display === 'none';
+    return hidden ? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } : { left: 10, top: 10, right: 110, bottom: 40, width: 100, height: 30 };
+  };
+  w.Element.prototype.scrollIntoView = function () {};
+  Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent; }, set(v) { this.textContent = v; } });
+  w.CSS = { escape: (s) => s };
+  w.document.elementFromPoint = () => null;
+  w.innerWidth = 400; w.innerHeight = 800;
+  const results = {};
+  w.B = { flowResult: (t, id, ok, data) => { results[id] = { ok, data }; }, flowRecord() {}, flowPicked() {} };
+  try { w.eval(src); } catch (e) { console.log('LOAD ERROR', e.message); }
+  if (!w.__haloFlow) console.log('not defined');
+  return { w, results };
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function run(p, cmd) {
+  p.w.__haloFlow.run(Object.assign({ wait: 1500, delay: 5, rules: [], done: [], index: -1, many: '' }, cmd));
+  for (let i = 0; i < 40 && !p.results[cmd.id]; i++) await wait(100);
+  await wait(120); // let the delayed click happen
+  return p.results[cmd.id] || { ok: false, data: 'timeout' };
+}
+let failures = 0;
+function check(name, cond, extra) {
+  console.log((cond ? 'PASS ' : 'FAIL ') + name + (extra ? '  ' + extra : ''));
+  if (!cond) failures++;
+}
+
+(async () => {
+  const rows = (n, mode) => Array.from({ length: n }, (_, i) =>
+    `<tr><td>File ${i + 1}.pdf</td><td><button class="btn btn-dl" data-n="${i + 1}" data-mode="${mode}">Download</button></td></tr>`).join('');
+  const html = (mode) => `
+    <label><input type="checkbox" id="all" name="selectall"> Select all</label>
+    <input type="text" name="q" placeholder="Paste link">
+    <video src="https://cdn.example.com/a.mp4" class="player"></video>
+    <table>${rows(6, mode)}</table>`;
+
+  for (const mode of ['stays', 'changes', 'vanishes']) {
+    const p = page(html(mode));
+    const tapped = [];
+    p.w.document.querySelectorAll('button.btn-dl').forEach((b) => b.addEventListener('click', () => {
+      tapped.push(+b.dataset.n);
+      if (mode === 'changes') b.textContent = 'Downloading…';
+      if (mode === 'vanishes') b.remove();
+    }));
+    const dlSig = { tag: 'button', text: 'download', cls: 'btn btn-dl', id: '', name: '', href: '', type: '' };
+
+    // Tap every one (what the runner does: clickNext until none left)
+    const done = [];
+    for (let k = 0; k < 10; k++) {
+      const r = await run(p, { id: mode + k, op: 'clickNext', sig: dlSig, done });
+      if (!r.ok) break;
+      done.push(r.data);
+    }
+    check(`tap every Download (${mode}) hits all 6 in order`, tapped.join(',') === '1,2,3,4,5,6', 'tapped=' + tapped.join(','));
+  }
+
+  // Form fields must still be found (this is what broke)
+  const p = page(html('stays'));
+  let ticked = false;
+  p.w.document.getElementById('all').addEventListener('click', () => { ticked = true; });
+  const r1 = await run(p, { id: 'c1', op: 'click', sig: { tag: 'input', type: 'checkbox', id: 'all', name: 'selectall', text: '', cls: '' } });
+  check('tap "Select all" checkbox', r1.ok && ticked, JSON.stringify(r1));
+  const r2 = await run(p, { id: 't1', op: 'type', sig: { tag: 'input', type: 'text', name: 'q', placeholder: 'paste link', text: '', cls: '' }, value: 'https://x.y/1' });
+  check('type into the text box', r2.ok && p.w.document.querySelector('[name=q]').value === 'https://x.y/1', JSON.stringify(r2));
+  const r3 = await run(p, { id: 'n1', op: 'count', sig: { tag: 'button', text: 'download', cls: 'btn btn-dl' } });
+  check('count Download buttons = 6 (video player not counted)', r3.ok && r3.data === '6', JSON.stringify(r3));
+
+  // A "Download" link and "Download" buttons mixed
+  const p2 = page(`<a class="dl" href="https://example.com/f/1">Download</a><button class="dl">Download</button><a class="dl" href="https://example.com/f/3">Download</a>`);
+  const r4 = await run(p2, { id: 'm1', op: 'count', sig: { tag: 'a', text: 'download', cls: 'dl', href: 'https://example.com/f/#' } });
+  check('mixed Download link + button counted together', r4.ok && r4.data === '3', JSON.stringify(r4));
+
+  console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
+  process.exit(failures ? 1 : 0);
+})();
