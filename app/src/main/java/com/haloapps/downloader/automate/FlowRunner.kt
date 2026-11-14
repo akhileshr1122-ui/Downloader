@@ -46,6 +46,13 @@ data class RunStatus(
 
 private class StepFailed(message: String) : Exception(message)
 
+private val PLACEHOLDER = Regex("\\{\\{\\s*(item|link)\\s*\\}\\}")
+
+private fun looksLikeLink(v: String): Boolean {
+    val t = v.trim()
+    return t.startsWith("http://") || t.startsWith("https://") || Regex("^[\\w-]+(\\.[\\w-]+)+(/\\S*)?$").matches(t)
+}
+
 /** Thrown inside a loop when there's no "next one" left to tap — ends the loop normally. */
 private class NoMoreItems : Exception("No more left")
 
@@ -179,19 +186,50 @@ class FlowRunner(
             return
         }
         val spec = RepeatSpec.decode(steps[r].value)
-        val start = spec.start.coerceIn(0, r)
-        execute(steps, 0, start, row, rowNo)
-        val items = spec.items.ifEmpty { listOf("") }
-        items.forEachIndexed { i, item ->
-            _status.update { it?.copy(step = "Link ${i + 1}/${items.size}") }
+        val items = spec.items.map { it.trim() }.filter { it.isNotEmpty() }
+        val before = steps.subList(0, r)
+        val usesPlaceholder = before.any { PLACEHOLDER.containsMatchIn(it.value) }
+
+        /** The Open step at or before [i] (so a repeat starts from a fresh page), else [i]. */
+        fun openBefore(i: Int): Int = (i downTo 0).firstOrNull { steps[it].type == StepType.OPEN } ?: i
+
+        suspend fun runLink(n: Int, total: Int, from: Int, rowVars: Map<String, String>, swaps: Map<String, String>) {
+            _status.update { it?.copy(step = "Link $n/$total") }
+            trace("LINK $n/$total")
             try {
-                execute(steps, start, r, row + mapOf("item" to item, "link" to item), rowNo)
-                log(rowNo, "Link ${i + 1} done", true)
+                execute(steps, from, r, rowVars, rowNo, swaps = swaps)
+                log(rowNo, "Link $n done", true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                log(rowNo, "Link ${i + 1} failed: ${e.message}", false)
+                log(rowNo, "Link $n failed: ${e.message}", false)
                 if (!flow.skipFailedRows) throw e
+            }
+        }
+
+        if (usesPlaceholder) {
+            // Older style: every link (including the first) comes from the list as {{item}}.
+            var from = spec.start.coerceIn(0, r)
+            val firstUse = before.indexOfFirst { PLACEHOLDER.containsMatchIn(it.value) }
+            if (firstUse in 0 until from) from = openBefore(firstUse)
+            execute(steps, 0, from, row, rowNo)
+            val list = items.ifEmpty { listOf("") }
+            list.forEachIndexed { i, item -> runLink(i + 1, list.size, from, row + mapOf("item" to item, "link" to item), emptyMap()) }
+        } else {
+            // Link 1 runs exactly as recorded; each listed link then takes its place.
+            val linkIdx = before.indexOfFirst { it.type == StepType.TYPE && looksLikeLink(it.value) }
+                .takeIf { it >= 0 } ?: before.indexOfFirst { it.type == StepType.TYPE && !it.secret && it.value.isNotBlank() }
+            var from = spec.start.coerceIn(0, r)
+            if (linkIdx in 0 until from) {
+                from = openBefore(linkIdx)
+                trace("repeating from step ${from + 1} so each link gets typed in")
+            }
+            val total = items.size + 1
+            runLink(1, total, 0, row, emptyMap())
+            val original = steps.getOrNull(linkIdx)?.value
+            if (original == null && items.isNotEmpty()) log(rowNo, "No typed link found in the steps — repeating them unchanged", false)
+            items.forEachIndexed { i, item ->
+                runLink(i + 2, total, from, row + mapOf("item" to item, "link" to item), original?.let { mapOf(it to item) } ?: emptyMap())
             }
         }
         execute(steps, r + 1, steps.size, row, rowNo)
@@ -204,12 +242,14 @@ class FlowRunner(
         row: Map<String, String>,
         rowNo: Int,
         loop: LoopCtx? = null,
+        /** Recorded value → replacement (e.g. link 1 → link 2) for this pass. */
+        swaps: Map<String, String> = emptyMap(),
     ) {
         var pc = from
         var repeatStart = from
         var pagesSeen = 0
         while (pc < to) {
-            val step = steps[pc]
+            val step = steps[pc].let { st -> swaps[st.value]?.let { st.copy(value = it) } ?: st }
             setStep("${pc + 1}/${steps.size} · ${step.description}")
             trace("STEP ${pc + 1} ${step.type}: ${step.description}")
             when (step.type) {
@@ -254,7 +294,7 @@ class FlowRunner(
                         if (rounds > 0 && spec.returnToPage && startUrl != null && host?.currentUrl != startUrl) returnTo(startUrl)
                         setStep("Loop round ${rounds + 1}" + (spec.times?.let { " of $it" } ?: ""))
                         try {
-                            execute(steps, pc + 1, end, row, rowNo, ctx)
+                            execute(steps, pc + 1, end, row, rowNo, ctx, swaps)
                         } catch (e: NoMoreItems) {
                             break
                         }
@@ -315,7 +355,7 @@ class FlowRunner(
                         setStep("Link ${i + 1}/${list.size}")
                         load(link)
                         try {
-                            execute(steps, pc + 1, end, row, rowNo)
+                            execute(steps, pc + 1, end, row, rowNo, swaps = swaps)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

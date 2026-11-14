@@ -541,7 +541,7 @@ private fun FlowEditor(flow: Flow, vm: MainViewModel, editStepId: String?, onClo
                 if (existing != null) s[at] = step else s.add(at.coerceIn(0, s.size), step)
                 setSteps(s)
                 repeatAt = null
-                vm.toast("Halo will repeat from step ${spec.start + 1} for ${spec.items.size} link${if (spec.items.size == 1) "" else "s"}")
+                vm.toast("Halo will do link 1, then ${spec.items.size} more link${if (spec.items.size == 1) "" else "s"}")
             },
         )
     }
@@ -822,7 +822,7 @@ private fun AddStepDialog(
                 AddOption("Tap a button or link", "Tap it on the page", { onPick(StepType.CLICK) })
                 AddOption("Start loop", "Steps after this repeat — a button you pick inside taps the next one each time", onLoop)
                 AddOption("Repeat loop", "Ends the loop: go back to “Start loop”", { onAdd(FlowStep(type = StepType.LOOP_END)) })
-                AddOption("Repeat the steps above for more links", "Fill link 1 once, then list the other links here", onRepeat)
+                AddOption("Repeat for more links", "After link 1 (the one you typed), do the same for each link you list", onRepeat)
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 AddOption("When a pop-up appears, tap its button", "Open the pop-up, then tap the button — Halo presses it whenever it shows up", { onPick(StepType.ON_POPUP) })
                 AddOption("Close any pop-up that gets in the way", "For random pop-ups with an ×, Close, No thanks…", { onAdd(FlowStep(type = StepType.ON_POPUP)) })
@@ -851,8 +851,8 @@ private fun AddOption(title: String, subtitle: String?, onClick: () -> Unit) {
 }
 
 /**
- * "Repeat the steps above for more links": choose where the repeat starts, list the links, and
- * which recorded value (your link 1) gets swapped for each link.
+ * "Repeat for more links": link 1 is whatever you typed while recording; list the other links
+ * here. Halo runs the steps for link 1, then again for each listed link with it swapped in.
  */
 @Composable
 private fun RepeatDialog(
@@ -864,47 +864,56 @@ private fun RepeatDialog(
 ) {
     val looksLikeLink = { v: String -> v.startsWith("http") || Regex("^[\\w-]+(\\.[\\w-]+)+(/\\S*)?$").matches(v) }
     val prior = existing?.let { RepeatSpec.decode(it.value) }
-    // Recorded values that look like "link 1" (typed or opened), before this step.
-    val candidates = remember(steps, at) {
-        steps.withIndex().filter { (i, st) ->
-            i < at && (st.type == StepType.TYPE || st.type == StepType.OPEN) && !st.value.contains("{{") && looksLikeLink(st.value.trim())
-        }.map { it.index }
+    // The step where link 1 is typed (or opened).
+    val linkIdx = remember(steps, at) {
+        (0 until at).firstOrNull { i -> steps[i].type == StepType.TYPE && looksLikeLink(steps[i].value.trim()) }
+            ?: (0 until at).firstOrNull { i -> steps[i].type == StepType.TYPE && !steps[i].secret && steps[i].value.isNotBlank() }
     }
-    var start by remember { mutableStateOf(prior?.start ?: candidates.firstOrNull()?.let { idx ->
-        // Start at the "Open" step before the box, so each link starts from a fresh page.
-        steps.subList(0, idx + 1).indexOfLast { it.type == StepType.OPEN }.takeIf { it >= 0 } ?: idx
-    } ?: 0) }
-    var swap by remember { mutableStateOf(candidates.toSet()) }
-    val firstLinks = candidates.map { steps[it].value.trim() }.distinct()
-    var text by remember { mutableStateOf(prior?.items?.joinToString("\n") ?: (firstLinks.joinToString("\n") + if (firstLinks.isNotEmpty()) "\n" else "")) }
+    val link1 = linkIdx?.let { steps[it].value.trim() }
+    var start by remember {
+        mutableStateOf(prior?.start ?: linkIdx?.let { idx -> (idx downTo 0).firstOrNull { steps[it].type == StepType.OPEN } ?: idx } ?: 0)
+    }
+    var text by remember { mutableStateOf(prior?.items?.filter { it.trim() != link1 }?.joinToString("\n").orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Repeat for more links") },
         text = {
             Column(Modifier.verticalScrollCompat()) {
-                Text("Links (one per line). The first one is the link you used while recording.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (link1 != null) {
+                    Text("Link 1 (from step ${linkIdx!! + 1}):", style = MaterialTheme.typography.labelMedium)
+                    Text(link1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                } else {
+                    Text(
+                        "Tip: record yourself typing link 1 into the page first — Halo swaps in each link below for it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Orange,
+                    )
+                }
+                Text(
+                    "More links (one per line):",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp).padding(top = 6.dp),
-                    placeholder = { Text("https://link-1\nhttps://link-2\n…") },
+                    placeholder = { Text("https://link-2\nhttps://link-3\n…") },
                 )
-                if (candidates.isNotEmpty()) {
-                    Text("Put each link into:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 12.dp))
-                    candidates.forEach { idx ->
-                        Row(Modifier.fillMaxWidth().clickable { swap = if (idx in swap) swap - idx else swap + idx }, verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = idx in swap, onCheckedChange = { swap = if (idx in swap) swap - idx else swap + idx })
-                            Text("Step ${idx + 1}: ${steps[idx].description}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                Text("Repeat starting from:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 12.dp))
+                Text("For each link, start again from:", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 12.dp))
                 (0 until at).forEach { i ->
                     Row(Modifier.fillMaxWidth().clickable { start = i }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.RadioButton(selected = start == i, onClick = { start = i })
                         Text("Step ${i + 1}: ${steps[i].description}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
+                }
+                if (linkIdx != null && start > linkIdx) {
+                    Text(
+                        "That's after the link is typed, so Halo will start from step ${((linkIdx downTo 0).firstOrNull { steps[it].type == StepType.OPEN } ?: linkIdx) + 1} instead.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Orange,
+                    )
                 }
             }
         },
@@ -912,15 +921,14 @@ private fun RepeatDialog(
             TextButton(
                 enabled = at > 0 && text.isNotBlank(),
                 onClick = {
-                    val items = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                    onSave(RepeatSpec(start.coerceIn(0, maxOf(0, at - 1)), items), swap)
+                    val items = text.lines().map { it.trim() }.filter { it.isNotEmpty() && it != link1 }
+                    onSave(RepeatSpec(start.coerceIn(0, maxOf(0, at - 1)), items), emptySet())
                 },
             ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
-
 
 @Composable
 private fun LoopDialog(initial: com.haloapps.downloader.automate.LoopSpec?, onDismiss: () -> Unit, onSave: (com.haloapps.downloader.automate.LoopSpec) -> Unit) {

@@ -21,7 +21,7 @@ enum class StepType(val title: String) {
     END_LOOP("End of loop"),
     BACK("Go back"),
     /** Loops the steps from `start` up to here once for each item (link) in the list. */
-    REPEAT_LIST("Repeat the steps above for more links"),
+    REPEAT_LIST("Repeat for more links"),
     /** Not a step in the sequence: a rule that runs whenever a pop-up shows up. */
     ON_POPUP("When a pop-up appears"),
     /** Steps up to the matching LOOP_END repeat (until no more, or N times). */
@@ -105,7 +105,7 @@ data class FlowStep(
             StepType.END_LOOP -> "…then go back to the list"
             StepType.BACK -> "Go back"
             StepType.REPEAT_LIST -> RepeatSpec.decode(value).let { r ->
-                "Go back to step ${r.start + 1} and repeat for ${r.items.size} link${if (r.items.size == 1) "" else "s"}"
+                "Then do it again for ${r.items.size} more link${if (r.items.size == 1) "" else "s"} (from step ${r.start + 1})"
             }
             StepType.LOOP_START -> LoopSpec.decode(value).let { l ->
                 "Start loop — " + (l.times?.let { "repeat $it times" } ?: "repeat until there are no more")
