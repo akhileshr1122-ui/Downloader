@@ -41,11 +41,18 @@
       placeholder: norm(el.getAttribute('placeholder') || ''),
       id: /\d{4,}/.test(el.id || '') ? '' : (el.id || ''),
       name: el.getAttribute('name') || '',
-      cls: classes(el).slice(0, 6).join(' '),
+      cls: classes(el).slice(0, 10).join(' '),
+      pshape: parentShape(el),
       href: tag === 'a' ? shape(el.getAttribute('href')) : '',
       role: el.getAttribute('role') || '',
       popup: !!overlayRoot(el)
     };
+  }
+
+  // Where an element sits: its parent's tag+classes and grandparent's tag. Buttons in the same list share it.
+  function parentShape(el) {
+    var p = el.parentElement, g = p && p.parentElement;
+    return (p ? p.tagName + '.' + classes(p).slice(0, 4).join('.') : '') + '>' + (g ? g.tagName : '');
   }
 
   function visible(el) {
@@ -54,8 +61,16 @@
     var cs = getComputedStyle(el);
     return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
   }
+  // Off only if it really is: the disabled attribute, aria-disabled, a class that is exactly
+  // "disabled" (not Tailwind's "disabled:..." styling hints), or pointer-events: none.
   function enabled(el) {
-    return !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !/\bdisabled\b/i.test(String(el.className || ''));
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    var toks = String(el.className && el.className.baseVal != null ? el.className.baseVal : el.className || '').split(/\s+/);
+    for (var i = 0; i < toks.length; i++) {
+      if (/^(disabled|is-disabled|btn-disabled|button-disabled)$/i.test(toks[i])) return false;
+    }
+    try { if (getComputedStyle(el).pointerEvents === 'none') return false; } catch (e) {}
+    return true;
   }
 
   // ---------- Pop-ups ----------
@@ -169,6 +184,10 @@
       else if (want.length && hit === 0) sc -= 1;
     }
     if (s.type && (el.getAttribute('type') || '').toLowerCase() === s.type) sc += 2;
+    // A form's submit button is never one of a list's buttons (and vice versa).
+    var isSubmit = (el.getAttribute('type') || '').toLowerCase() === 'submit' || (el.tagName === 'BUTTON' && el.form && !el.getAttribute('type'));
+    if (isSubmit && s.type !== 'submit') return 0;
+    if (!isSubmit && s.type === 'submit') sc -= 2;
     if (s.name && el.getAttribute('name') === s.name) sc += 2;
     if (s.role && el.getAttribute('role') === s.role) sc += 1;
     if (s.href) {
@@ -204,10 +223,19 @@
   }
   // loose = links to different items (titles differ, link shape is the same)
   // Stable identity of a matching button: its link, its text, and the row/card it sits in.
+  // Stable identity: link + text + the text of the nearest parent that says more than the
+  // button itself (the row: song title, file name…).
   function keyOf(el) {
-    var row = el.closest('tr,li,article,[class*=item],[class*=row],[class*=card],[class*=file],[class*=entry]');
-    var ctx = row && row !== el ? norm(row.innerText).slice(0, 100) : '';
-    return (el.getAttribute('href') || '') + '|' + text(el) + '|' + ctx;
+    var own = text(el), ctx = '';
+    for (var cur = el.parentElement, d = 0; cur && d < 6 && cur !== document.body; cur = cur.parentElement, d++) {
+      var t = norm(cur.innerText || '');
+      if (t && t !== own) {
+        // Leave out the button's own label, which may change after a tap ("download" → "downloading").
+        ctx = own ? t.split(own).join(' ').replace(/\s+/g, ' ').trim() : t;
+        break;
+      }
+    }
+    return (el.getAttribute('href') || '') + '|' + own + '|' + ctx;
   }
 
   function allLike(s, loose) {
@@ -217,6 +245,15 @@
       for (var i = 0; i < list.length; i++) if (list[i] !== el && el.contains(list[i])) return false;
       return true;
     });
+    // Keep the buttons that sit in the same kind of place (the list), not a lone look-alike
+    // elsewhere such as a search form's "Download".
+    if (!loose && list.length > 2) {
+      var groups = {}, bestKey = null;
+      list.forEach(function (el) { var k = parentShape(el); (groups[k] = groups[k] || []).push(el); });
+      if (s.pshape && groups[s.pshape]) bestKey = s.pshape;
+      else Object.keys(groups).forEach(function (k) { if (!bestKey || groups[k].length > groups[bestKey].length) bestKey = k; });
+      if (groups[bestKey].length >= 2) list = groups[bestKey];
+    }
     return list.slice(0, 300);
   }
 
@@ -247,6 +284,7 @@
       cls: String(el.className && el.className.baseVal != null ? el.className.baseVal : el.className || '').slice(0, 80),
       href: (el.getAttribute('href') || '').slice(0, 120),
       score: similar(el, s, loose),
+      enabled: enabled(el),
       key: keyOf(el).slice(0, 140),
       html: el.outerHTML.replace(/\s+/g, ' ').slice(0, 300)
     };
@@ -259,6 +297,9 @@
     for (var i = 0; i < pool.length && near.length < 40; i++) {
       var el = pool[i];
       if (matches.indexOf(el) >= 0) continue;
+      var related = false;
+      for (var q = 0; q < matches.length; q++) if (el.contains(matches[q]) || matches[q].contains(el)) { related = true; break; }
+      if (related) continue;
       var t = text(el);
       if (!t || t.length > 80) continue;
       if (DL_WORDS.test(t) || (fw && t.indexOf(fw) >= 0)) {

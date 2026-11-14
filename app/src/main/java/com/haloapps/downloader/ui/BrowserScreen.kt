@@ -107,7 +107,7 @@ import org.json.JSONTokener
 import java.util.Collections
 import java.util.UUID
 
-private data class PendingDownload(val url: String, val ua: String?, val disposition: String?, val mime: String?, val length: Long, val referer: String)
+internal data class PendingDownload(val url: String, val ua: String?, val disposition: String?, val mime: String?, val length: Long, val referer: String)
 private data class LongPress(val url: String, val isImage: Boolean)
 
 /**
@@ -142,6 +142,10 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
     // Sites the user chose to allow redirects to, this session.
     val allowedSites = remember { mutableSetOf<String>() }
+    // Sites allowed to start downloads on their own (e.g. a site that builds each song in the page).
+    val allowedDownloadSites = remember { mutableSetOf<String>() }
+    // Files a page builds in memory (blob:/data:), arriving from the page in pieces.
+    val blobs = remember { java.util.concurrent.ConcurrentHashMap<String, Pair<java.io.File, java.io.OutputStream>>() }
     // Last time the user touched the page — downloads and new pages need a real tap.
     val lastTouch = remember { longArrayOf(0L) }
     val lastLinkTap = remember { longArrayOf(0L) }
@@ -233,6 +237,31 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 @JavascriptInterface
                 fun stream(t: String) {
                     if (t == token) post { if (recentTouch(2500) || automating()) streamSheet = true }
+                }
+
+                @JavascriptInterface
+                fun blobChunk(t: String, id: String, base64: String) {
+                    if (t != token) return
+                    val out = blobs[id]?.second ?: return
+                    runCatching { out.write(android.util.Base64.decode(base64, android.util.Base64.DEFAULT)) }
+                }
+
+                @JavascriptInterface
+                fun blobDone(t: String, id: String, name: String, mime: String) {
+                    if (t != token) return
+                    val (file, out) = blobs.remove(id) ?: return
+                    runCatching { out.close() }
+                    post {
+                        vm.saveInPageFile(file, name, mime, this@apply.url ?: "")
+                        hooks.afterDownload()
+                    }
+                }
+
+                @JavascriptInterface
+                fun blobFailed(t: String, id: String, why: String) {
+                    if (t != token) return
+                    blobs.remove(id)?.let { (file, out) -> runCatching { out.close() }; file.delete() }
+                    post { vm.toast("Couldn't save that file ($why)") }
                 }
 
                 @JavascriptInterface
@@ -426,12 +455,12 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
                 val referer = this.url ?: url
-                if (recentTouch(5000) || automating()) {
-                    vm.downloadFromBrowser(url, userAgent, contentDisposition, mimetype, contentLength, referer)
-                    hooks.afterDownload()
+                val p = PendingDownload(url, userAgent, contentDisposition, mimetype, contentLength, referer)
+                if (recentTouch(5000) || automating() || BrowserGuard.site(Uri.parse(referer).host) in allowedDownloadSites) {
+                    hooks.beginDownload(p)
                 } else {
                     // A download the page started on its own — ask first.
-                    pending = PendingDownload(url, userAgent, contentDisposition, mimetype, contentLength, referer)
+                    pending = p
                 }
             }
         }
@@ -583,6 +612,29 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
         }
     }
     hooks.recording = { vm.state.value.recording }
+    hooks.beginDownload = { p ->
+        if (p.url.startsWith("blob:") || p.url.startsWith("data:")) {
+            // The page built this file itself: read it out of the page in pieces and save it.
+            val id = UUID.randomUUID().toString().take(12)
+            val name = FileTypes.fileNameFromDisposition(p.disposition)
+                ?: android.webkit.URLUtil.guessFileName(p.url, p.disposition, p.mime).takeIf { !it.startsWith("downloadfile") }
+                ?: ""
+            val file = java.io.File(context.cacheDir, "inpage-$id").apply { parentFile?.mkdirs() }
+            blobs[id] = file to file.outputStream().buffered()
+            val js = "(function(u,id,name){var B=window.$bridgeName,T='$token';" +
+                "var x=new XMLHttpRequest();x.open('GET',u,true);x.responseType='blob';" +
+                "x.onload=function(){var b=x.response,CH=393216,off=0;" +
+                "function next(){if(off>=b.size){B.blobDone(T,id,name,b.type||'');return;}" +
+                "var r=new FileReader();r.onload=function(){var s=r.result;B.blobChunk(T,id,s.substring(s.indexOf(',')+1));off+=CH;next();};" +
+                "r.onerror=function(){B.blobFailed(T,id,'read failed');};r.readAsDataURL(b.slice(off,off+CH));}next();};" +
+                "x.onerror=function(){B.blobFailed(T,id,'the page no longer has it');};x.send();})(" +
+                "${org.json.JSONObject.quote(p.url)},'$id',${org.json.JSONObject.quote(name)});"
+            webView.evaluateJavascript(js, null)
+        } else {
+            vm.downloadFromBrowser(p.url, p.ua, p.disposition, p.mime, p.length, p.referer)
+            hooks.afterDownload()
+        }
+    }
     hooks.pickKind = { vm.state.value.pick?.kind?.name }
     hooks.thumb = { json, done -> captureThumb(context, webView, json, done) }
     hooks.afterDownload = {
@@ -882,11 +934,17 @@ fun BrowserScreen(state: UiState, vm: MainViewModel, active: Boolean) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    vm.downloadFromBrowser(p.url, p.ua, p.disposition, p.mime, p.length, p.referer)
-                    hooks.afterDownload()
-                    pending = null
-                }) { Text("Download") }
+                Row {
+                    TextButton(onClick = {
+                        allowedDownloadSites += BrowserGuard.site(Uri.parse(p.referer).host)
+                        hooks.beginDownload(p)
+                        pending = null
+                    }) { Text("Always for this site") }
+                    TextButton(onClick = {
+                        hooks.beginDownload(p)
+                        pending = null
+                    }) { Text("Download") }
+                }
             },
             dismissButton = { TextButton(onClick = { pending = null }) { Text("Block") } },
         )
@@ -1078,6 +1136,7 @@ private class BrowserHooks {
     /** Takes a small picture of the element described by the rect in [json]. */
     var thumb: (json: String, done: (String) -> Unit) -> Unit = { _, done -> done("") }
     var pickKind: () -> String? = { null }
+    var beginDownload: (PendingDownload) -> Unit = {}
 }
 
 

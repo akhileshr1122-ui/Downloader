@@ -102,6 +102,31 @@ function check(name, cond, extra) {
   const again = await run(p4, { id: 'k3', op: 'clickKey', sig, key: k2.data });
   check('tap the same button again by its key', again.ok && taps === 2, 'taps=' + taps);
 
+  // Real case from a report (spotsaver.net): search form "Download" submit button + track rows whose
+  // buttons carry Tailwind's "disabled:cursor-not-allowed" hint and sit in "items-center" containers.
+  const track = (i) => `<div class="relative flex flex-col transition-colors duration-150"><div class="flex items-center gap-3 px-3 sm:px-5 py-2.5">
+      <div class="min-w-0"><p>Song ${i} title</p><p>Artist ${i}</p></div>
+      <div class="shrink-0 flex items-center gap-1.5"><button data-n="${i}" class="flex items-center justify-center gap-1.5 h-8 px-3 rounded-md text-[11px] font-semibold transition-colors duration-150 select-none min-w-16 disabled:cursor-not-allowed active:opacity-80 bg-[#0f853c]"><span>Download</span></button></div>
+    </div></div>`;
+  const p5 = page(`<form><div class="flex flex-col md:flex-row items-center gap-4"><input placeholder="Search or paste a Spotify playlist link here...">
+      <button type="submit" id="search" class="w-full md:w-auto bg-[#0f853c] text-white px-8 py-4 rounded-md font-bold flex items-center justify-center gap-2">Download</button></div></form>
+    <div class="divide-y">${[1, 2, 3, 4, 5].map(track).join('')}</div>`);
+  const order = [];
+  let searchTapped = false;
+  p5.w.document.getElementById('search').addEventListener('click', (e) => { e.preventDefault(); searchTapped = true; });
+  p5.w.document.querySelectorAll('button[data-n]').forEach((b) => b.addEventListener('click', () => { order.push(+b.dataset.n); b.querySelector('span').textContent = 'Downloading'; }));
+  // Exactly the element description recorded in the report (old flow: 6 classes, no parent shape).
+  const reported = { tag: 'button', type: '', text: 'download', label: '', placeholder: '', id: '', name: '', cls: 'flex items-center justify-center gap-1.5 h-8 px-3', href: '', role: '', popup: false };
+  const keys = [];
+  for (let k = 0; k < 8; k++) {
+    const r = await run(p5, { id: 'sp' + k, op: 'clickNext', sig: reported, done: keys });
+    if (!r.ok) break;
+    keys.push(r.data);
+  }
+  check('spotsaver: taps all 5 track buttons in order', order.join(',') === '1,2,3,4,5', 'order=' + order.join(','));
+  check('spotsaver: never taps the search form button', !searchTapped);
+  check('spotsaver: each track gets its own key', new Set(keys).size === keys.length && keys.every((k) => /song/.test(k)), JSON.stringify(keys.slice(0, 2)));
+
   console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
   process.exit(failures ? 1 : 0);
 })();

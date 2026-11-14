@@ -147,3 +147,35 @@ class Downloader(context: Context) {
         save(ids().filter { it !in finished })
     }
 }
+
+
+/** Copies [src] into the public Downloads folder at [subPath]/[name]. Returns true on success. */
+fun saveToDownloads(context: Context, src: java.io.File, subPath: String, name: String, mime: String): Boolean = try {
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime.ifBlank { "application/octet-stream" })
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + subPath)
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) {
+            false
+        } else {
+            resolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
+            resolver.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            true
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        val dir = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), subPath).apply { mkdirs() }
+        var f = java.io.File(dir, name)
+        var i = 1
+        while (f.exists()) f = java.io.File(dir, name.substringBeforeLast('.', name) + "-${i++}" + name.removePrefix(name.substringBeforeLast('.', name)))
+        src.copyTo(f)
+        true
+    }
+} catch (e: Exception) {
+    false
+}

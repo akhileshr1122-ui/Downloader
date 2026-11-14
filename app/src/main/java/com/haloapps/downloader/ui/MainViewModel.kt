@@ -628,6 +628,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeBrowser() = _state.update { it.copy(showResults = false) }
 
+    /**
+     * Saves a file a web page built in memory (blob:/data: download) to Downloads/Downloader/<site>.
+     * It's checked by the antivirus first; dangerous files aren't saved.
+     */
+    fun saveInPageFile(temp: java.io.File, suggestedName: String, mime: String, pageUrl: String) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                var name = FileTypes.sanitize(suggestedName.ifBlank { "download" })
+                name = FileTypes.sanitize(FileTypes.withExtension(name, mime.ifBlank { null }))
+                val report = runCatching {
+                    com.haloapps.downloader.security.ThreatScanner(getApplication(), protection.store)
+                        .scan(com.haloapps.downloader.security.FileSource(temp, name), useVirusTotal = false)
+                }.getOrNull()
+                if (report?.verdict == com.haloapps.downloader.security.Verdict.DANGEROUS) {
+                    temp.delete()
+                    return@withContext "Didn't save $name — ${report.summary}"
+                }
+                val ok = com.haloapps.downloader.data.saveToDownloads(getApplication(), temp, "Downloader/${folderFor(pageUrl)}", name, mime)
+                temp.delete()
+                if (ok) "Saved $name" else "Couldn't save $name"
+            }
+            toast(msg)
+        }
+    }
+
     /** A download button the app added to a web page was tapped. */
     fun downloadUrl(url: String, nameHint: String, referer: String) {
         if (!url.startsWith("http")) {
