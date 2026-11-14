@@ -512,13 +512,18 @@
         // Is the site still working? Counters like "1 downloading", "48 queued", and spinners.
         var reasons = [], seenTxt = {};
         var nodes = document.querySelectorAll('span,div,p,small,strong,b,li,td,label');
-        var re = /(\d+)\s*(downloading|queued|in queue|converting|processing|pending|preparing|remaining|in progress)\b/i;
-        for (var b = 0; b < nodes.length && b < 4000 && reasons.length < 5; b++) {
+        // A number right before the word, not part of a time like "3:31".
+        var re = /(^|[^\d:.])(\d+)\s*(downloading|queued|in queue|converting|processing|pending|preparing|remaining|in progress)\b/ig;
+        for (var b = 0; b < nodes.length && b < 4000 && reasons.length < 6; b++) {
           var nd = nodes[b];
           var tc = (nd.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!tc || tc.length > 60 || seenTxt[tc]) continue;
-          var mm = tc.match(re);
-          if (mm && +mm[1] > 0 && visible(nd)) { seenTxt[tc] = 1; reasons.push(tc.toLowerCase()); }
+          if (!tc || tc.length > 60) continue;
+          var mm;
+          re.lastIndex = 0;
+          while ((mm = re.exec(tc))) {
+            var r1 = mm[2] + ' ' + mm[3].toLowerCase();
+            if (+mm[2] > 0 && !seenTxt[r1] && visible(nd)) { seenTxt[r1] = 1; reasons.push(r1); }
+          }
         }
         var spins = Array.prototype.slice.call(document.querySelectorAll('[class*=animate-spin],[class*=spinner],[class*=loader],[aria-busy=true],progress')).filter(visible).length;
         if (spins) reasons.push(spins + ' loading indicator' + (spins > 1 ? 's' : ''));
@@ -527,6 +532,18 @@
 
       case 'diagnose':
         done(cmd.id, true, JSON.stringify(diagnose(s, cmd.many === 'links')));
+        break;
+
+      case 'hasNext':
+        // Is there a matching button Halo hasn't tapped yet? (no tapping, no scrolling)
+        var dk = cmd.done || [], ln = allLike(s), sn = {}, found = false;
+        for (var q = 0; q < ln.length; q++) {
+          var kq = keyOf(ln[q]);
+          sn[kq] = (sn[kq] || 0) + 1;
+          if (sn[kq] > 1) kq += '#' + sn[kq];
+          if (dk.indexOf(kq) < 0 && ln[q].getAttribute('data-halo-done') !== '1' && enabled(ln[q])) { found = true; break; }
+        }
+        done(cmd.id, true, found ? '1' : '0');
         break;
 
       case 'clickKey':

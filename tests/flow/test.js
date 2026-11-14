@@ -166,6 +166,25 @@ function check(name, cond, extra) {
   try { bj2 = JSON.parse(b2.data); } catch (e) {}
   check('busy: idle when counters reach 0 (ignores long FAQ text)', bj2.busy === false, JSON.stringify(bj2));
 
+  // Songs become ready one by one while the site converts: hasNext sees new ones, busy reads clean counters
+  const p8 = page(`<div class="q"><span>1 downloading</span><span>2 queued</span></div><div id="rows"></div>
+    <div class="row"><p>Song Z</p><span>3:31</span><span>queued</span></div>`);
+  const rows8 = p8.w.document.getElementById('rows');
+  const addReady = (n) => { const r = p8.w.document.createElement('div'); r.className = 'row'; r.innerHTML = `<p>Song ${n}</p><div class="a"><button class="dl">Download</button></div>`; rows8.appendChild(r); };
+  addReady(1);
+  const sig8 = { tag: 'button', text: 'download', cls: 'dl' };
+  const d8 = [];
+  const t1 = await run(p8, { id: 'h0', op: 'clickNext', sig: sig8, done: d8 }); d8.push(t1.data);
+  const h1 = await run(p8, { id: 'h1', op: 'hasNext', sig: sig8, done: d8 });
+  check('hasNext: nothing new yet', h1.data === '0', JSON.stringify(h1));
+  addReady(2);
+  const h2 = await run(p8, { id: 'h2', op: 'hasNext', sig: sig8, done: d8 });
+  check('hasNext: sees the song that just became ready', h2.data === '1', JSON.stringify(h2));
+  const b8 = await run(p8, { id: 'h3', op: 'busy', sig: {} });
+  let bj8 = {};
+  try { bj8 = JSON.parse(b8.data); } catch (e) {}
+  check('busy: clean counters, ignores "3:31queued"', JSON.stringify((bj8.reasons || []).slice().sort()) === JSON.stringify(['1 downloading', '2 queued']), JSON.stringify(bj8.reasons));
+
   console.log(failures ? `\n${failures} FAILED` : '\nALL PASSED');
   process.exit(failures ? 1 : 0);
 })();

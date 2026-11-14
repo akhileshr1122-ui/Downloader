@@ -81,6 +81,13 @@ class FlowRunner(
     private val downloads = AtomicInteger()
     private val popups = AtomicInteger()
     private val parkedPages = AtomicInteger()
+    // Nested "keep the page in place" requests (tapping a list, waiting for the site…).
+    private var keepDepth = 0
+
+    private fun keep(on: Boolean) {
+        keepDepth = (keepDepth + if (on) 1 else -1).coerceAtLeast(0)
+        host?.setKeepPage(keepDepth > 0)
+    }
 
     // Detailed trace of the last run, for the shareable report.
     private val traceLines = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -147,6 +154,7 @@ class FlowRunner(
         _status.value = RunStatus(flow.id, flow.name, 0, rows.size, "Starting…")
         traceLines.clear()
         traceStart = System.currentTimeMillis()
+        keepDepth = 0
         lastFlow = flow
         trace("run started: ${rows.size} row(s)")
         job = scope.launch {
@@ -309,6 +317,9 @@ class FlowRunner(
                         try {
                             execute(steps, pc + 1, end, row, rowNo, ctx, swaps)
                         } catch (e: NoMoreItems) {
+                            // None ready right now — if the site is still preparing more, wait for the next one.
+                            val nextStep = body.firstOrNull { it.type == StepType.CLICK && it.nth }
+                            if (spec.times == null && nextStep != null && waitForMoreOrIdle(nextStep, row, ctx.done)) continue
                             break
                         }
                         rounds++
@@ -332,17 +343,30 @@ class FlowRunner(
                         val listUrl = host?.currentUrl
                         val doneKeys = JSONArray()
                         var tapped = 0
-                        while (tapped < 500) {
-                            if (listUrl != null && host?.currentUrl != listUrl) returnTo(listUrl)
-                            setStep("Tapping ${tapped + 1} · ${step.target}")
-                            if (!tapNext(step, row, doneKeys, if (tapped == 0) 45_000 else 12_000)) break
-                            tapped++
+                        var first = true
+                        keep(true)
+                        try {
+                            // Tap everything that's ready; while the site is still preparing more,
+                            // keep watching and tap each new one as soon as it appears.
+                            while (tapped < 1000) {
+                                while (tapped < 1000) {
+                                    if (listUrl != null && host?.currentUrl != listUrl) returnTo(listUrl)
+                                    setStep("Tapping ${tapped + 1} · ${step.target}")
+                                    if (!tapNext(step, row, doneKeys, if (first) 45_000 else 6_000)) break
+                                    first = false
+                                    tapped++
+                                }
+                                first = false
+                                if (listUrl != null && host?.currentUrl != listUrl) returnTo(listUrl)
+                                if (!waitForMoreOrIdle(step, row, doneKeys)) break
+                            }
+                        } finally {
+                            keep(false)
                         }
-                        waitUntilIdle("the site", includeDownloads = false)
                         if (listUrl != null && host?.currentUrl != listUrl) returnTo(listUrl)
                         diagnoseInto(step)
                         if (tapped == 0 && !step.optional) throw StepFailed("Couldn't find any ${step.target}")
-                        log(rowNo, "Tapped $tapped × ${step.target}", true)
+                        log(rowNo, "Tapped $tapped × ${step.target}", tapped > 0)
                     }
                 }
 
@@ -413,15 +437,15 @@ class FlowRunner(
         val p0 = popups.get()
         val k0 = parkedPages.get()
         val urlBefore = host?.currentUrl
-        host?.setKeepPage(true)
+        keep(true)
         val key = try {
             action(step.copy(optional = true), "clickNext", row, wait = wait, done = doneKeys, quiet = true)
         } catch (e: Exception) {
-            host?.setKeepPage(false)
+            keep(false)
             throw e
         }
         if (key.isBlank()) {
-            host?.setKeepPage(false)
+            keep(false)
             trace("  no more untapped matches (after scrolling / load more)")
             return false
         }
@@ -441,8 +465,64 @@ class FlowRunner(
             trace("  second tap ${if (again.isEmpty() && downloads.get() == d0) "(button gone or no change)" else "done"} → downloads now +$dl")
         }
         delay(400)
-        host?.setKeepPage(false)
+        keep(false)
         return true
+    }
+
+    /** Why the site / browser / downloads are still busy (empty = idle). */
+    private suspend fun busyReasons(includeDownloads: Boolean): List<String> {
+        val reasons = mutableListOf<String>()
+        val probe = FlowStep(type = StepType.WAIT_FOR, optional = true)
+        val page = runCatching { JSONObject(action(probe, "busy", emptyMap(), wait = 2_000, quiet = true)) }.getOrNull()
+        page?.optJSONArray("reasons")?.let { a -> for (i in 0 until a.length()) reasons += a.getString(i) }
+        host?.nativeBusy()?.let { reasons += it }
+        if (includeDownloads) {
+            val n = runCatching { activeDownloads() }.getOrDefault(0)
+            if (n > 0) reasons += "$n file${if (n == 1) "" else "s"} still downloading"
+        }
+        return reasons
+    }
+
+    /**
+     * Nothing left to tap right now. While the site is still working (converting / queued),
+     * keep watching: returns true as soon as a new matching button is ready, false once the site
+     * is idle with nothing left (or nothing has changed for 4 minutes).
+     */
+    private suspend fun waitForMoreOrIdle(step: FlowStep, row: Map<String, String>, doneKeys: JSONArray): Boolean {
+        keep(true)
+        try {
+            var calm = 0
+            var lastSig = ""
+            var lastChange = System.currentTimeMillis()
+            while (true) {
+                val more = action(step.copy(optional = true), "hasNext", row, wait = 1_500, done = doneKeys, quiet = true) == "1"
+                if (more) {
+                    trace("  another one is ready")
+                    return true
+                }
+                val reasons = busyReasons(includeDownloads = false)
+                if (reasons.isEmpty()) {
+                    if (++calm >= 3) return false
+                } else {
+                    calm = 0
+                }
+                val now = System.currentTimeMillis()
+                val sig = reasons.joinToString(", ") + "|" + downloads.get()
+                if (sig != lastSig) {
+                    lastSig = sig
+                    lastChange = now
+                    if (reasons.isNotEmpty()) trace("waiting for more to be ready: ${reasons.joinToString(", ")} · ${downloads.get()} downloads so far")
+                }
+                setStep("Waiting for more to be ready" + (if (reasons.isNotEmpty()) ": " + reasons.joinToString(", ") else "…") + " · ${downloads.get()} downloads")
+                if (now - lastChange > 4 * 60_000) {
+                    log(0, "Stopped waiting — nothing changed for 4 minutes (${reasons.joinToString(", ")})", false)
+                    return false
+                }
+                delay(2_000)
+            }
+        } finally {
+            keep(false)
+        }
     }
 
     /**
@@ -468,24 +548,16 @@ class FlowRunner(
      * Keeps the page in place meanwhile. Gives up if nothing changes for 4 minutes.
      */
     private suspend fun waitUntilIdle(label: String, includeDownloads: Boolean) {
-        val h = host ?: return
-        h.setKeepPage(true)
+        if (host == null) return
+        keep(true)
         try {
-            val probe = FlowStep(type = StepType.WAIT_FOR, optional = true)
             val startedAt = System.currentTimeMillis()
             var lastChange = startedAt
             var lastSig = ""
             var calm = 0
             var waited = false
             while (true) {
-                val reasons = mutableListOf<String>()
-                val page = runCatching { JSONObject(action(probe, "busy", emptyMap(), wait = 2_000, quiet = true)) }.getOrNull()
-                page?.optJSONArray("reasons")?.let { a -> for (i in 0 until a.length()) reasons += a.getString(i) }
-                host?.nativeBusy()?.let { reasons += it }
-                if (includeDownloads) {
-                    val n = runCatching { activeDownloads() }.getOrDefault(0)
-                    if (n > 0) reasons += "$n file${if (n == 1) "" else "s"} still downloading"
-                }
+                val reasons = busyReasons(includeDownloads)
                 if (reasons.isEmpty()) {
                     if (++calm >= 3) break // quiet for ~6 seconds
                 } else {
@@ -509,7 +581,7 @@ class FlowRunner(
             }
             if (waited) trace("$label: all done")
         } finally {
-            h.setKeepPage(false)
+            keep(false)
         }
     }
 
