@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Halo Downloader: download everything on a page, safely</title>
+<meta name="description" content="An Android app that finds every file on a web page and downloads them all, with a pop-up-free browser, automations that repeat your taps, and a built-in antivirus that cleans files without breaking them.">
+<meta property="og:title" content="Halo Downloader">
+<meta property="og:description" content="Download everything on a page. Automate the boring taps. Keep every file safe.">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23007AFF'/%3E%3Cpath d='M32 16v24m-10-10 10 10 10-10M20 48h24' stroke='white' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --blue: #007AFF; --green: #34C759; --orange: #FF9500; --red: #FF3B30; --purple: #AF52DE;
+    --ink: #1d1d1f; --muted: #6e6e73; --line: #e8e8ed; --soft: #f5f5f7;
+    --radius: 22px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+    color: var(--ink); background: #fff; line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* Nav */
+  nav { position: sticky; top: 0; z-index: 10; background: rgba(255,255,255,.8); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px); border-bottom: 1px solid rgba(0,0,0,.06); }
+  nav .wrap { display: flex; align-items: center; height: 56px; gap: 24px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; color: var(--ink); }
+  .brand:hover { text-decoration: none; }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--blue); display: grid; place-items: center; }
+  nav .links { margin-left: auto; display: flex; gap: 22px; font-size: 14px; }
+  nav .links a { color: var(--muted); }
+  nav .links a:hover { color: var(--ink); text-decoration: none; }
+  @media (max-width: 720px) { nav .links a:not(.cta-link) { display: none; } }
+  .cta-link { color: var(--blue) !important; font-weight: 600; }
+
+  /* Hero */
+  .hero { padding: 72px 0 40px; text-align: center; }
+  .eyebrow { display: inline-block; font-size: 13px; font-weight: 600; color: var(--blue); background: #eaf3ff; padding: 6px 12px; border-radius: 99px; margin-bottom: 20px; }
+  h1 { font-size: clamp(40px, 7vw, 72px); line-height: 1.04; letter-spacing: -0.035em; font-weight: 700; }
+  h1 span { color: var(--blue); }
+  .lede { font-size: clamp(18px, 2.4vw, 22px); color: var(--muted); max-width: 640px; margin: 20px auto 32px; }
+  .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 14px 24px; border-radius: 99px; font-weight: 600; font-size: 16px; transition: transform .15s, box-shadow .15s; }
+  .btn:hover { text-decoration: none; transform: translateY(-1px); }
+  .btn.primary { background: var(--blue); color: #fff; box-shadow: 0 6px 20px rgba(0,122,255,.3); }
+  .btn.ghost { background: var(--soft); color: var(--ink); }
+  .fine { font-size: 13px; color: var(--muted); margin-top: 14px; }
+
+  /* Phones */
+  .phones { display: flex; justify-content: center; gap: 28px; margin: 56px auto 0; perspective: 1200px; }
+  .phone { width: 260px; height: 540px; border-radius: 42px; background: #111; padding: 10px; box-shadow: 0 30px 60px rgba(0,0,0,.18); flex-shrink: 0; }
+  .phone.side { transform: translateY(40px) scale(.92); opacity: .97; }
+  @media (max-width: 860px) { .phone.side { display: none; } }
+  .screen { width: 100%; height: 100%; border-radius: 33px; background: #fff; overflow: hidden; position: relative; font-size: 11px; }
+  .bar { height: 28px; display: flex; justify-content: space-between; align-items: center; padding: 0 20px; font-size: 11px; font-weight: 600; }
+  .url { margin: 4px 12px 8px; background: var(--soft); border-radius: 10px; padding: 7px 10px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .page { padding: 0 12px; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 12px; margin-bottom: 5px; background: #fff; border: 1px solid var(--line); }
+  .row .ico { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0; font-size: 13px; }
+  .row .t { flex: 1; min-width: 0; }
+  .row .t b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .t small { color: var(--muted); font-size: 9.5px; }
+  .dl { width: 24px; height: 24px; border-radius: 50%; background: var(--blue); display: grid; place-items: center; flex-shrink: 0; }
+  .chip-bar { position: absolute; left: 12px; right: 12px; bottom: 14px; background: var(--ink); color: #fff; border-radius: 16px; padding: 10px 12px; display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .chip-bar .pill { margin-left: auto; background: var(--blue); padding: 5px 10px; border-radius: 99px; font-size: 10px; }
+  .tabs { position: absolute; bottom: 0; left: 0; right: 0; height: 48px; border-top: 1px solid var(--line); display: flex; justify-content: space-around; align-items: center; color: var(--muted); font-size: 9px; background: #fff; }
+  .tabs span { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .tabs .on { color: var(--blue); font-weight: 600; }
+  .ttl { font-size: 20px; font-weight: 700; padding: 6px 14px 10px; letter-spacing: -.02em; }
+  .shield { margin: 0 12px 10px; border-radius: 18px; padding: 16px; background: linear-gradient(135deg, #34C759, #30B0C7); color: #fff; }
+  .shield b { font-size: 15px; display: block; }
+  .step { display: flex; gap: 8px; align-items: center; padding: 7px 10px; margin: 0 12px 5px; border-radius: 12px; background: var(--soft); }
+  .step .n { width: 18px; height: 18px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 9px; display: grid; place-items: center; font-weight: 700; flex-shrink: 0; }
+  .step.loop { background: #f3eafb; }
+  .step.loop .n { background: var(--purple); }
+
+  /* Sections */
+  section { padding: 96px 0; }
+  section.alt { background: var(--soft); }
+  h2 { font-size: clamp(30px, 4.6vw, 48px); line-height: 1.08; letter-spacing: -0.03em; font-weight: 700; }
+  .sub { color: var(--muted); font-size: 19px; max-width: 640px; margin-top: 14px; }
+  .center { text-align: center; }
+  .center .sub { margin-left: auto; margin-right: auto; }
+  .kicker { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+
+  .grid { display: grid; gap: 18px; margin-top: 48px; }
+  .grid.g3 { grid-template-columns: repeat(3, 1fr); }
+  .grid.g2 { grid-template-columns: repeat(2, 1fr); }
+  @media (max-width: 860px) { .grid.g3, .grid.g2 { grid-template-columns: 1fr; } }
+  .card { background: #fff; border-radius: var(--radius); padding: 28px; border: 1px solid var(--line); }
+  .alt .card { border-color: transparent; }
+  .card h3 { font-size: 20px; letter-spacing: -0.01em; margin: 14px 0 6px; }
+  .card p { color: var(--muted); font-size: 15.5px; }
+  .badge { width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center; }
+
+  .split { display: grid; grid-template-columns: 1.1fr .9fr; gap: 56px; align-items: center; }
+  .split.rev { grid-template-columns: .9fr 1.1fr; }
+  .split.rev > :first-child { order: 2; }
+  @media (max-width: 860px) { .split, .split.rev { grid-template-columns: 1fr; } .split.rev > :first-child { order: 0; } }
+  ul.ticks { list-style: none; margin-top: 26px; display: grid; gap: 14px; }
+  ul.ticks li { display: flex; gap: 12px; font-size: 16.5px; }
+  ul.ticks li::before { content: ""; width: 22px; height: 22px; flex-shrink: 0; margin-top: 1px; border-radius: 50%; background: var(--blue) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12.5l4 4 8-9' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/14px no-repeat; }
+  ul.ticks li b { font-weight: 600; }
+  ul.ticks li span { color: var(--muted); }
+  .green ul.ticks li::before { background-color: var(--green); }
+  .purple ul.ticks li::before { background-color: var(--purple); }
+
+  .panel { background: #fff; border-radius: 28px; padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.08); }
+  .panel .row { border-color: transparent; background: var(--soft); }
+
+  table { width: 100%; border-collapse: collapse; margin-top: 40px; font-size: 15px; background: #fff; border-radius: var(--radius); overflow: hidden; }
+  th, td { text-align: left; padding: 16px 20px; vertical-align: top; }
+  th { font-size: 13px; color: var(--muted); font-weight: 600; background: #fafafa; border-bottom: 1px solid var(--line); }
+  td { border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: 0; }
+  td:first-child { font-weight: 600; width: 28%; }
+  td:last-child { color: var(--muted); }
+  @media (max-width: 720px) { th:nth-child(2), td:nth-child(2) { display: none; } }
+
+  .steps-big { counter-reset: s; display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 48px; }
+  @media (max-width: 860px) { .steps-big { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 520px) { .steps-big { grid-template-columns: 1fr; } }
+  .steps-big div { counter-increment: s; background: #fff; border-radius: var(--radius); padding: 24px; }
+  .steps-big div::before { content: counter(s); display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--purple); color: #fff; font-weight: 700; margin-bottom: 14px; }
+  .steps-big b { display: block; font-size: 17px; margin-bottom: 4px; }
+  .steps-big p { color: var(--muted); font-size: 15px; }
+
+  .note { margin-top: 28px; padding: 18px 22px; border-radius: 16px; background: #fff8eb; color: #7a4b00; font-size: 15px; }
+  .install { text-align: center; }
+  .install .card { max-width: 620px; margin: 40px auto 0; text-align: left; }
+  .install ol { padding-left: 20px; display: grid; gap: 10px; color: var(--muted); }
+  .install ol b { color: var(--ink); }
+  footer { padding: 40px 0 56px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; }
+
+  .reveal { opacity: 0; transform: translateY(24px); transition: opacity .7s ease, transform .7s ease; }
+  .reveal.in { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) { .reveal { opacity: 1; transform: none; transition: none; } html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <span class="logo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg></span>
+      Halo Downloader
+    </a>
+    <div class="links">
+      <a href="#download">Download</a>
+      <a href="#browser">Browser</a>
+      <a href="#automate">Automate</a>
+      <a href="#protect">Protect</a>
+      <a class="cta-link" href="#install">Get the app</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <span class="eyebrow">Free for Android 8.0 and up</span>
+    <h1>Download everything<br>on a page. <span>Safely.</span></h1>
+    <p class="lede">Halo finds every file on a web page and saves them all at once. It also blocks pop-ups, repeats your taps for you, and checks every file for threats.</p>
+    <div class="buttons">
+      <a class="btn primary" href="https://github.com/akhileshr1122-ui/Downloader/releases/latest/download/HaloDownloader.apk">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
+        Download the APK
+      </a>
+      <a class="btn ghost" href="https://github.com/akhileshr1122-ui/Downloader">View on GitHub</a>
+    </div>
+    <p class="fine">Install it directly on your phone. New versions install over the old one.</p>
+
+    <div class="phones">
+      <!-- Browser -->
+      <div class="phone side">
+        <div class="screen">
+          <div class="bar"><span>9:41</span><span>●●● 5G</span></div>
+          <div class="url">🔒 lectures.example.edu/course</div>
+          <div class="page">
+            <div style="height:110px;border-radius:14px;background:linear-gradient(135deg,#dfe9ff,#f2e8ff);position:relative;margin-bottom:8px">
+              <div class="dl" style="position:absolute;right:8px;top:8px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5"/></svg></div>
+              <div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.9);display:grid;place-items:center">▶</div>
+            </div>
+            <div class="row"><div class="ico" style="background:#ffeceb">📄</div><div class="t"><b>Week 1 slides.pdf</b><small>2.4 MB</small></div><div class="dl"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M12 4v11m-5-5 5 5 5-5"/></svg></div></div>
+            <div class="row"><div class="ico" style="background:#ffeceb">📄</div><div class="t"><b>Week 2 slides.pdf</b><small>3.1 MB</small></div><div class="dl"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M12 4v11m-5-5 5 5 5-5"/></svg></div></div>
+            <div class="row"><div class="ico" style="background:#fff4e0">🗜</div><div class="t"><b>Assignments.zip</b><small>18 MB</small></div><div class="dl"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M12 4v11m-5-5 5 5 5-5"/></svg></div></div>
+          </div>
+          <div class="chip-bar">⬇ 24 on this page <span class="pill">Get all</span></div>
+        </div>
+      </div>
+      <!-- Find results -->
+      <div class="phone">
+        <div class="screen">
+          <div class="bar"><span>9:41</span><span>●●● 5G</span></div>
+          <div class="ttl">24 files found</div>
+          <div style="display:flex;gap:5px;padding:0 12px 10px;flex-wrap:wrap">
+            <span style="background:var(--blue);color:#fff;padding:4px 9px;border-radius:99px;font-weight:600">All 24</span>
+            <span style="background:var(--soft);padding:4px 9px;border-radius:99px">Videos 6</span>
+            <span style="background:var(--soft);padding:4px 9px;border-radius:99px">Docs 14</span>
+            <span style="background:var(--soft);padding:4px 9px;border-radius:99px">Archives 4</span>
+          </div>
+          <div class="page">
+            <div class="row"><div class="ico" style="background:#eaf3ff">🎬</div><div class="t"><b>Lecture 1 – Intro.mp4</b><small>Video · 212 MB</small></div><span style="color:var(--blue)">✔</span></div>
+            <div class="row"><div class="ico" style="background:#eaf3ff">🎬</div><div class="t"><b>Lecture 2 – Basics.mp4</b><small>Video · 198 MB</small></div><span style="color:var(--blue)">✔</span></div>
+            <div class="row"><div class="ico" style="background:#ffeceb">📄</div><div class="t"><b>Week 1 slides.pdf</b><small>Document · 2.4 MB</small></div><span style="color:var(--blue)">✔</span></div>
+            <div class="row"><div class="ico" style="background:#ffeceb">📄</div><div class="t"><b>Reading list.docx</b><small>Document · 88 KB</small></div><span style="color:var(--blue)">✔</span></div>
+            <div class="row"><div class="ico" style="background:#fff4e0">🗜</div><div class="t"><b>Assignments.zip</b><small>Archive · 18 MB</small></div><span style="color:var(--blue)">✔</span></div>
+            <div class="row"><div class="ico" style="background:#eafaef">🎵</div><div class="t"><b>Podcast ep 4.mp3</b><small>Audio · 41 MB</small></div><span style="color:var(--blue)">✔</span></div>
+          </div>
+          <div class="chip-bar" style="bottom:60px;background:var(--blue)">Download 24 files <span class="pill" style="background:rgba(255,255,255,.25)">478 MB</span></div>
+          <div class="tabs"><span class="on">🔍<br>Find</span><span>🌐<br>Browser</span><span>🤖<br>Automate</span><span>⬇<br>Files</span><span>🛡<br>Protect</span></div>
+        </div>
+      </div>
+      <!-- Protect -->
+      <div class="phone side">
+        <div class="screen">
+          <div class="bar"><span>9:41</span><span>●●● 5G</span></div>
+          <div class="ttl">Protect</div>
+          <div class="shield"><b>Your phone is protected</b>148 apps · 3,204 files checked today</div>
+          <div class="page">
+            <div class="row"><div class="ico" style="background:#ffeceb">📄</div><div class="t"><b>invoice.pdf</b><small style="color:var(--red)">Hidden script · cleaned</small></div><span style="color:var(--green)">✔</span></div>
+            <div class="row"><div class="ico" style="background:#fff4e0">🗜</div><div class="t"><b>photos.zip</b><small style="color:var(--orange)">Contains setup.exe</small></div><span style="color:var(--muted)">›</span></div>
+            <div class="row"><div class="ico" style="background:#eafaef">🧹</div><div class="t"><b>Cleaner</b><small>2.1 GB you could free</small></div><span style="color:var(--muted)">›</span></div>
+          </div>
+          <div class="tabs"><span>🔍<br>Find</span><span>🌐<br>Browser</span><span>🤖<br>Automate</span><span>⬇<br>Files</span><span class="on">🛡<br>Protect</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- Overview -->
+<section class="alt" id="download">
+  <div class="wrap">
+    <div class="center reveal">
+      <h2>One link in. Every file out.</h2>
+      <p class="sub">Paste a link, or share one from Chrome. Halo finds every file on the page, sorts them by type and saves the ones you pick.</p>
+    </div>
+    <div class="grid g3">
+      <div class="card reveal"><div class="badge" style="background:#eaf3ff">🔍</div><h3>Finds what others miss</h3><p>File links, full-size images, video and audio sources, files hidden in page scripts, and downloads behind links like <code>download.php?id=12</code>.</p></div>
+      <div class="card reveal"><div class="badge" style="background:#f3eafb">🗂</div><h3>Pick all, or just a few</h3><p>Videos, audio, images, documents, archives and apps each get their own filter. Select all, or tick the ones you want.</p></div>
+      <div class="card reveal"><div class="badge" style="background:#eafaef">📶</div><h3>Keeps going in the background</h3><p>Android's download manager does the work, so downloads resume after the network drops. Files are saved to <code>Downloads/Downloader/&lt;site&gt;</code>.</p></div>
+      <div class="card reveal"><div class="badge" style="background:#fff4e0">🔗</div><h3>Looks inside linked pages</h3><p>Some sites put each file on its own page. Halo can check up to 25 linked pages on the same site.</p></div>
+      <div class="card reveal"><div class="badge" style="background:#ffeceb">🔐</div><h3>Works with logins</h3><p>Log in once in the built-in browser. Your session carries over to scans and downloads.</p></div>
+      <div class="card reveal"><div class="badge" style="background:#eaf3ff">🔁</div><h3>Retries failed files</h3><p>If a site's link expires or a download fails, Halo tries again and tells you exactly which files didn't make it.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- Browser -->
+<section id="browser">
+  <div class="wrap split">
+    <div class="reveal">
+      <p class="kicker" style="color:var(--blue)">Browser</p>
+      <h2>A browser that stays on your page.</h2>
+      <p class="sub">Built for downloading, like Amazon Silk but without the clutter.</p>
+      <ul class="ticks">
+        <li><div><b>Download buttons on every file.</b> <span>A blue ⬇ appears on videos, audio, big images and file links.</span></div></li>
+        <li><div><b>No pop-ups or surprise redirects.</b> <span>Pop-unders, new tabs and "click anywhere" ads are blocked. If you did want one, tap Go anyway.</span></div></li>
+        <li><div><b>Handles "pop-up first" download sites.</b> <span>The site's required pop-up opens hidden in the background, and the download still comes through.</span></div></li>
+        <li><div><b>Learns your downloads.</b> <span>Download something once and Halo offers to do the same taps for you on that site next time, countdowns included.</span></div></li>
+      </ul>
+    </div>
+    <div class="panel reveal">
+      <div class="url" style="margin:0 0 12px">🔒 files.example.com/download/report</div>
+      <div class="row"><div class="ico" style="background:#eaf3ff">⏱</div><div class="t"><b>Waiting for the countdown…</b><small>Auto-download · step 2 of 3</small></div><span style="color:var(--muted)">Stop</span></div>
+      <div class="row"><div class="ico" style="background:#ffeceb">🚫</div><div class="t"><b>Blocked a pop-up ad</b><small>casino-offers.example</small></div><a href="#browser" style="font-size:12px">Go anyway</a></div>
+      <div class="row"><div class="ico" style="background:#eafaef">✅</div><div class="t"><b>Annual report.pdf</b><small>Downloaded · no threats found</small></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- Automate -->
+<section class="alt purple" id="automate">
+  <div class="wrap">
+    <div class="split rev">
+      <div class="reveal">
+        <p class="kicker" style="color:var(--purple)">Automate</p>
+        <h2>Show it once. It does the rest.</h2>
+        <p class="sub">Like Power Automate, but for websites on your phone. Record a task, add your list, and Halo repeats it for every row.</p>
+        <ul class="ticks">
+          <li><div><b>Tap every button like this one.</b> <span>40, 100 or 200 download buttons, including ones that only appear later.</span></div></li>
+          <li><div><b>Loops and lists.</b> <span>Paste links, paste a table from Excel or Sheets, or import a .xlsx or .csv file. Columns become <code>{{name}}</code>.</span></div></li>
+          <li><div><b>Fills forms.</b> <span>Types into fields, picks options, taps Submit and Next, page after page.</span></div></li>
+          <li><div><b>Deals with pop-ups.</b> <span>Closes surprise pop-ups, or taps the button you choose whenever one shows up.</span></div></li>
+          <li><div><b>Waits for the site.</b> <span>Doesn't stop until nothing is queued or loading, and keeps running while you use other apps.</span></div></li>
+          <li><div><b>A report you can share.</b> <span>Every run keeps a step-by-step log, so you can see exactly what happened.</span></div></li>
+        </ul>
+      </div>
+      <div class="panel reveal">
+        <div style="font-weight:700;font-size:17px;margin-bottom:12px">Playlist downloader</div>
+        <div class="step" style="margin:0 0 6px"><span class="n">1</span><span>Open <b>{{link}}</b></span></div>
+        <div class="step" style="margin:0 0 6px"><span class="n">2</span><span>Tap <b>Select all</b></span></div>
+        <div class="step loop" style="margin:0 0 6px"><span class="n">↻</span><span>Start loop</span></div>
+        <div class="step" style="margin:0 0 6px 18px"><span class="n">3</span><span>Tap the next <b>Download</b> button</span></div>
+        <div class="step" style="margin:0 0 6px 18px"><span class="n">4</span><span>Wait 1 second</span></div>
+        <div class="step loop" style="margin:0 0 6px"><span class="n">↻</span><span>Repeat loop until none are left</span></div>
+        <div class="step" style="margin:0 0 6px"><span class="n">5</span><span>Repeat for 4 more links</span></div>
+        <div style="margin-top:12px;padding:12px 14px;border-radius:14px;background:var(--ink);color:#fff;font-size:14px;display:flex;justify-content:space-between"><span>Link 3 of 5 · Tapping 41</span><span style="color:#7cc4ff">148 downloads</span></div>
+      </div>
+    </div>
+    <div class="steps-big">
+      <div class="reveal"><b>Record</b><p>Tap ● and do the task normally. Halo saves each tap and what you typed.</p></div>
+      <div class="reveal"><b>Choose what repeats</b><p>Mark a step as "tap every one", a loop, or the next-page button.</p></div>
+      <div class="reveal"><b>Add your list</b><p>Links or rows from a spreadsheet, pasted or imported.</p></div>
+      <div class="reveal"><b>Run</b><p>Watch the progress in a notification, or come back when it's done.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- Protect -->
+<section class="green" id="protect">
+  <div class="wrap split">
+    <div class="reveal">
+      <p class="kicker" style="color:var(--green)">Protect</p>
+      <h2>An antivirus that never breaks a good file.</h2>
+      <p class="sub">Every download is checked when it finishes. Halo can also scan your whole phone: apps, storage and security settings.</p>
+      <ul class="ticks">
+        <li><div><b>Catches the usual tricks.</b> <span>Programs disguised as PDFs or photos, names like <code>photo.jpg.exe</code>, booby-trapped PDFs, macro documents, risky zips and zip bombs.</span></div></li>
+        <li><div><b>Spots risky apps.</b> <span>Banking-trojan patterns, hidden spyware, and fake "WhatsApp" or "System Update" apps.</span></div></li>
+        <li><div><b>Checks your settings.</b> <span>Screen lock, security patch age, USB debugging, root and Play Protect.</span></div></li>
+        <li><div><b>Optional VirusTotal check.</b> <span>Checks against 70+ antivirus engines. Only the file's fingerprint is sent, never the file.</span></div></li>
+        <li><div><b>Select many at once.</b> <span>Long-press a threat and drag to select a range, then delete, quarantine or clean them together.</span></div></li>
+      </ul>
+    </div>
+    <div class="panel reveal">
+      <div class="shield" style="margin:0 0 12px"><b>Scan complete</b>148 apps · 3,204 files · 6 settings</div>
+      <div class="row"><div class="ico" style="background:#ffeceb">📄</div><div class="t"><b>invoice.pdf</b><small>Auto-run script removed · original kept 30 days</small></div><a href="#protect" style="font-size:12px">Undo</a></div>
+      <div class="row"><div class="ico" style="background:#fff4e0">🗜</div><div class="t"><b>wallpapers.zip</b><small>setup.exe removed · 212 photos unchanged</small></div></div>
+      <div class="row"><div class="ico" style="background:#ffeceb">📱</div><div class="t"><b>System Update</b><small style="color:var(--red)">Fake app · can read your SMS</small></div><span style="font-size:12px;color:var(--red)">Uninstall</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap">
+    <div class="center reveal">
+      <h2>Cleaned, then double-checked.</h2>
+      <p class="sub">Halo removes only the harmful part, then checks the cleaned file still works before it replaces the original. If any check fails, nothing changes.</p>
+    </div>
+    <table class="reveal">
+      <thead><tr><th>Threat</th><th>What's removed</th><th>How it's checked first</th></tr></thead>
+      <tbody>
+        <tr><td>PDF scripts and auto-actions</td><td>Disarmed in place, same file size</td><td>Must open with the same page count and page sizes, render page 1, and have no threats left</td></tr>
+        <tr><td>Programs inside a zip</td><td>Just those entries</td><td>Every remaining file has the same checksum and size as before</td></tr>
+        <tr><td>Office macros</td><td>The macro project only</td><td>The document's structure is checked and every part it lists still exists</td></tr>
+      </tbody>
+    </table>
+    <div class="grid g3">
+      <div class="card reveal"><div class="badge" style="background:#eaf3ff">↩️</div><h3>Undo for 30 days</h3><p>The original is backed up before it's touched, so one tap brings it back.</p></div>
+      <div class="card reveal"><div class="badge" style="background:#fff4e0">🔒</div><h3>Quarantine</h3><p>Files that can't be cleaned move somewhere nothing can open them.</p></div>
+      <div class="card reveal"><div class="badge" style="background:#eafaef">🧹</div><h3>Cleaner</h3><p>Frees space by finding leftover installers, caches, temp files, empty folders, duplicates and large files.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- Install -->
+<section class="install" id="install">
+  <div class="wrap">
+    <h2 class="reveal">Get Halo Downloader</h2>
+    <p class="sub reveal" style="margin:14px auto 0">Free, for Android 8.0 and newer.</p>
+    <div class="buttons reveal" style="margin-top:28px">
+      <a class="btn primary" href="https://github.com/akhileshr1122-ui/Downloader/releases/latest/download/HaloDownloader.apk">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>
+        Download the APK
+      </a>
+    </div>
+    <div class="card reveal">
+      <ol>
+        <li><b>Open this page on your Android phone</b> and tap Download the APK.</li>
+        <li><b>Open the downloaded file.</b> The first time, Android asks you to allow installs from your browser.</li>
+        <li><b>Tap Install.</b> New versions install over the old one, and your flows and settings are kept.</li>
+      </ol>
+    </div>
+    <div class="note reveal" style="max-width:620px;margin:20px auto 0;text-align:left">
+      <b>What it can't download:</b> streaming video sent in small pieces (YouTube, Netflix and similar players), and anything protected by DRM. Only download things you have the right to save.
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Halo Downloader by Halo Apps</span>
+    <span><a href="https://github.com/akhileshr1122-ui/Downloader">Source code</a> · <a href="https://github.com/akhileshr1122-ui/Downloader/releases/tag/latest">All downloads</a></span>
+  </div>
+</footer>
+
+<script>
+  // Fade sections in as they scroll into view.
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+  }, { threshold: 0.12 });
+  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+</script>
+</body>
+</html>

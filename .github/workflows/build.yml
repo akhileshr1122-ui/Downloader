@@ -3,6 +3,8 @@ name: Build APK
 on:
   push:
     branches: [main]
+    # Website-only changes don't need a new APK.
+    paths-ignore: ['docs/**']
   pull_request:
   workflow_dispatch:
 

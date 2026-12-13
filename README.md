@@ -1,5 +1,7 @@
 # Halo Downloader
 
+**Website:** https://akhileshr1122-ui.github.io/Downloader/
+
 An Android app that finds every downloadable file on a web page and downloads them all (or just the ones you pick). Each file is scanned for threats when it finishes downloading.
 
 ## Install
