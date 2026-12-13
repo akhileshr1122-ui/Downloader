@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Check a file · Halo</title>
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="lib/checkui.css">
+<style>
+  body { background: #f5f5f7; }
+  main { max-width: 640px; margin: 0 auto; padding: 48px 24px; }
+  h1 { font-size: 34px; letter-spacing: -.02em; margin: 0 0 6px; }
+  .lede { color: #6e6e73; font-size: 16px; margin: 0 0 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Check a file</h1>
+  <p class="lede">Drop any file here to look for hidden threats. It's checked on your computer — nothing is uploaded.</p>
+  <div id="drop" class="drop" tabindex="0" role="button">
+    <div class="big">🛡</div>
+    <b>Drop files here, or click to choose</b>
+    <span>PDFs, Office files, zips, apps, scripts — anything</span>
+  </div>
+  <input id="pick" type="file" multiple hidden>
+  <div id="check-results"></div>
+</main>
+<script src="lib/scanner.js"></script>
+<script src="lib/checkui.js"></script>
+</body>
+</html>

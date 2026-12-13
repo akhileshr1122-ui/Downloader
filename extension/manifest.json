@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Halo Downloader",
+  "short_name": "Halo",
+  "version": "1.0.0",
+  "description": "Download every file on a page, block pop-ups, automate repetitive taps, and check every download for threats.",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_popup": "popup.html", "default_title": "Halo Downloader", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["downloads", "storage", "tabs", "scripting", "declarativeNetRequest", "contextMenus", "notifications", "webNavigation"],
+  "host_permissions": ["<all_urls>"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*", "file:///*"],
+      "js": ["lib/finder.js", "content.js", "lib/flow.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "ads", "enabled": true, "path": "rules.json" }]
+  }
+}

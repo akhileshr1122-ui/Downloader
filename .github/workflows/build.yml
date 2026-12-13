@@ -19,7 +19,11 @@ jobs:
 
       - name: Test page scripts (taps, typing, tap-every)
         run: |
-          for f in app/src/main/assets/*.js; do node --check "$f"; done
+          for f in app/src/main/assets/*.js extension/*.js extension/lib/*.js; do node --check "$f"; done
+          # The Chrome extension and web app share these files with the Android app; keep them in step.
+          cmp app/src/main/assets/flow.js extension/lib/flow.js
+          for f in scanner.js checkui.js checkui.css; do cmp extension/lib/$f docs/app/lib/$f; done
+          node -e "JSON.parse(require('fs').readFileSync('extension/manifest.json'))"
           cd tests/flow && npm install --no-audit --no-fund --silent && npm test
 
       - uses: actions/setup-java@v4
@@ -50,6 +54,7 @@ jobs:
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk out/HaloDownloader.apk
           cp app/build/outputs/apk/debug/app-debug.apk out/HaloDownloader-debug.apk
+          (cd extension && zip -qr ../out/HaloDownloader-Chrome.zip . -x '*.DS_Store')
 
       - name: Publish "latest" release
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -57,7 +62,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest out/*.apk \
+          gh release create latest out/*.apk out/*.zip \
             --title "Latest build (#${{ github.run_number }})" \
-            --notes "Built from ${GITHUB_SHA::7}. Install HaloDownloader.apk on your phone." \
+            --notes "Built from ${GITHUB_SHA::7}. Phone: install HaloDownloader.apk. Chrome: unzip HaloDownloader-Chrome.zip and load it in chrome://extensions (Developer mode → Load unpacked)." \
             --target "$GITHUB_SHA"

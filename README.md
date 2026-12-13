@@ -148,3 +148,10 @@ On Protect, long-press a threat and drag up or down to select a range (the list 
 
 ### Cleaner
 Protect → Cleaner finds leftover installers (marks ones already installed), thumbnail caches, temp/log files, empty folders, Halo's cache, exact duplicates (one copy always kept) and files over 100 MB. Safe kinds are ticked for you; duplicates and large files are for you to pick. Long-press and drag works here too.
+
+## Chrome extension and web app
+
+- **Halo for Chrome** (`extension/`): ⬇ buttons on every file, the full file list for the page (with *Scan linked pages* and *Check every link*), pop-up and ad blocking, a name-and-type check on every download, and Halo Automate (record taps, *tap every one like this*, loops, a list of links or a pasted table). Download `HaloDownloader-Chrome.zip` from the latest release, unzip it, open `chrome://extensions`, turn on Developer mode and choose *Load unpacked*.
+- **Halo for the web** (`docs/app/`, at https://akhileshr1122-ui.github.io/Downloader/app/): drop any file to check it for threats on your own computer; with the extension installed, paste a link to find and download every file on that page.
+
+`extension/lib/flow.js` is a copy of the Android app's `flow.js`, and `docs/app/lib/` copies `extension/lib/scanner.js`, `checkui.js` and `checkui.css`. CI fails if they drift apart.

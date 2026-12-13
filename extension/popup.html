@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Halo Downloader</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+  body { width: 400px; min-height: 520px; }
+  body.window { width: auto; }
+</style>
+</head>
+<body>
+  <header class="top">
+    <img src="icons/32.png" width="24" height="24" alt="">
+    <strong>Halo Downloader</strong>
+    <nav class="seg" role="tablist">
+      <button class="on" data-tab="page">This page</button>
+      <button data-tab="files">Downloads <span id="warnDot" class="dot" hidden></span></button>
+    </nav>
+  </header>
+
+  <!-- This page -->
+  <section id="page">
+    <div class="pageinfo"><div id="ptitle" class="ellipsis">Looking at this page…</div><div id="pcount" class="muted small"></div></div>
+    <div id="chips" class="chips"></div>
+    <input id="q" class="search" type="search" placeholder="Search files">
+    <div id="list" class="list"></div>
+    <div id="empty" class="empty" hidden>
+      <div class="big">🔍</div>
+      <b>No files found on this page yet</b>
+      <p class="muted">Try the buttons below to look deeper.</p>
+    </div>
+    <div class="deep">
+      <button id="deep" class="link">Scan linked pages</button>
+      <button id="probe" class="link">Check every link</button>
+      <span id="deepStatus" class="muted small"></span>
+    </div>
+    <footer class="bar">
+      <label class="check"><input type="checkbox" id="all"> <span>Select all</span></label>
+      <button id="go" class="primary" disabled>Download</button>
+    </footer>
+  </section>
+
+  <!-- Downloads -->
+  <section id="files" hidden>
+    <div id="warns"></div>
+    <div id="dls" class="list"></div>
+    <div id="dlEmpty" class="empty" hidden><div class="big">⬇</div><b>Nothing downloaded with Halo yet</b></div>
+    <div class="tools">
+      <button id="openCheck" class="ghost">🛡 Check a file for threats</button>
+      <button id="openFolder" class="ghost">📁 Show downloads folder</button>
+    </div>
+  </section>
+
+  <div class="settings">
+    <button id="openAuto" class="ghost wide">🤖 Automate — record and repeat taps</button>
+    <label class="toggle"><span>⬇ buttons on pages</span><input type="checkbox" id="sButtons"></label>
+    <label class="toggle"><span>Block pop-ups and ads</span><input type="checkbox" id="sShield"></label>
+    <label class="toggle" id="siteRow" hidden><span>Allow pop-ups on <b id="siteName"></b></span><input type="checkbox" id="sSiteOk"></label>
+    <label class="toggle"><span>Check every download</span><input type="checkbox" id="sCheck"></label>
+  </div>
+  <script src="lib/finder.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

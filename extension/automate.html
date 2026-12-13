@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Halo Automate</title>
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="automate.css">
+</head>
+<body>
+<header class="top">
+  <img src="icons/32.png" width="24" height="24" alt="">
+  <strong>Halo Automate</strong>
+  <span id="target" class="muted small ellipsis"></span>
+</header>
+
+<!-- Flow list -->
+<section id="home">
+  <div class="hero">
+    <h1>Show Halo once. It repeats it.</h1>
+    <p class="muted">Record a task on any website — taps, typing, downloads — then run it for every link or row in your list.</p>
+    <button id="recNew" class="primary">● Record a new flow</button>
+    <button id="blankNew" class="link">or build one step by step</button>
+  </div>
+  <div id="flows"></div>
+</section>
+
+<!-- Recording -->
+<section id="recording" hidden>
+  <div class="recbar">
+    <span class="pulse"></span>
+    <div><b>Recording in your tab</b><div class="muted small">Do the task normally. Every tap and typed value shows up here.</div></div>
+    <button id="recDone" class="primary">Done</button>
+  </div>
+  <ol id="recSteps" class="steps"></ol>
+</section>
+
+<!-- Editor -->
+<section id="editor" hidden>
+  <div class="edhead">
+    <button id="back" class="link">‹ Flows</button>
+    <input id="fname" class="fname" value="" aria-label="Flow name">
+    <button id="run" class="primary">▶ Run</button>
+  </div>
+
+  <div id="runbox" class="runbox" hidden>
+    <div class="runtop"><b id="runStep">Starting…</b><span id="runNums" class="muted small"></span>
+      <button id="stop" class="ghost">Stop</button><button id="copyLog" class="ghost">Copy report</button></div>
+    <div class="prog"><i id="runProg" style="width:0"></i></div>
+    <pre id="log"></pre>
+  </div>
+
+  <h3>Steps</h3>
+  <ol id="steps" class="steps"></ol>
+  <div class="addrow">
+    <select id="addType" aria-label="Add a step">
+      <option value="">+ Add a step…</option>
+      <option value="open">Open a website</option>
+      <option value="pickClick">Tap a button (point at it)</option>
+      <option value="pickClickAll">Tap every button like one (point at it)</option>
+      <option value="pickType">Fill a box (point at it)</option>
+      <option value="pickWaitFor">Wait until something appears (point at it)</option>
+      <option value="wait">Wait a few seconds</option>
+      <option value="downloadAll">Download everything on the page</option>
+      <option value="loopStart">Start loop</option>
+      <option value="loopEnd">Repeat loop</option>
+      <option value="back">Go back</option>
+    </select>
+  </div>
+
+  <h3>Your list <span class="muted small" id="tableInfo"></span></h3>
+  <p class="muted small">Paste links (one per line), or a table copied from Excel or Google Sheets, or import a .csv file. The flow runs once for every row. Use a column in a step by typing <code>{{column name}}</code>. A column of links automatically becomes the page each row opens.</p>
+  <textarea id="table" rows="6" placeholder="https://example.com/page-1&#10;https://example.com/page-2"></textarea>
+  <div class="tablebtns">
+    <label class="ghost filebtn">Import .csv<input id="csv" type="file" accept=".csv,.tsv,.txt" hidden></label>
+    <label class="check"><input type="checkbox" id="keepGoing" checked> <span>Keep going if a row fails</span></label>
+  </div>
+  <button id="delFlow" class="link danger">Delete this flow</button>
+</section>
+
+<div id="modal" class="modal" hidden><div class="sheet"><b id="mTitle"></b><p id="mText" class="muted small"></p><input id="mInput"><div class="mbtns"><button id="mCancel" class="ghost">Cancel</button><button id="mOk" class="primary">OK</button></div></div></div>
+
+<script src="automate.js"></script>
+</body>
+</html>
