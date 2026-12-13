@@ -433,7 +433,13 @@ async function runStep(s, row, ctx) {
       const res = await chrome.tabs.sendMessage(tab, { type: 'collect' });
       const kind = (s.value || 'all').replace(/s$/, '');
       const list = (res.items || []).filter((it) => kind === 'all' || it.kind === kind);
-      for (const it of list) await chrome.runtime.sendMessage({ type: 'download', url: it.url, name: it.name, referrer: res.url });
+      // Uses the quality chosen in the Halo popup (biggest copy by default).
+      const { quality = 'best' } = await chrome.storage.local.get('quality');
+      for (const it of list) {
+        const c = it.candidates && it.candidates.length ? it.candidates : [it.url];
+        const url = quality === 'shown' && it.shown ? it.shown : c[0];
+        await chrome.runtime.sendMessage({ type: 'download', url, name: it.candidates ? HaloFinder.nameFrom(url) : it.name, referrer: res.url, fallbacks: c.filter((u) => u !== url) });
+      }
       ctx.downloads += list.length;
       log('downloading ' + list.length + ' files');
       return;

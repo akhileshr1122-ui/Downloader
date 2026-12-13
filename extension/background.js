@@ -26,7 +26,19 @@ function nameFromUrl(u) {
 }
 
 // ---------- Downloads ----------
-async function download(url, name, referrer) {
+// If a bigger copy of a picture doesn't exist after all, try the next address.
+const fallbacks = new Map();
+chrome.downloads.onChanged.addListener((d) => {
+  if (!d.state || d.state.current !== 'interrupted' || !fallbacks.has(d.id)) return;
+  const f = fallbacks.get(d.id);
+  fallbacks.delete(d.id);
+  const err = (d.error && d.error.current) || '';
+  if (!/^(SERVER_|NETWORK_)/.test(err) || !f.rest.length) return;
+  chrome.downloads.erase({ id: d.id }).catch(() => {});
+  download(f.rest[0], f.name, f.referrer, f.rest.slice(1));
+});
+
+async function download(url, name, referrer, rest) {
   const folder = 'Halo Downloader/' + sanitize(siteOf(referrer || url));
   const file = sanitize(name || nameFromUrl(url));
   try {
@@ -36,6 +48,7 @@ async function download(url, name, referrer) {
       conflictAction: 'uniquify',
       saveAs: false,
     });
+    if (rest && rest.length) fallbacks.set(id, { rest, name, referrer });
     const { mine = [] } = await chrome.storage.local.get('mine');
     mine.unshift(id);
     await chrome.storage.local.set({ mine: mine.slice(0, 500) });
@@ -139,7 +152,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     switch (msg.type) {
       case 'download':
-        return download(msg.url, msg.name, msg.referrer);
+        return download(msg.url, msg.name, msg.referrer, msg.fallbacks || []);
       case 'count':
         if (tab) {
           const { warnings = {} } = await chrome.storage.local.get('warnings');

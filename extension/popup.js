@@ -9,6 +9,7 @@ let tab = null;
 let items = [];
 let filter = 'all';
 let picked = new Set();
+let quality = 'best';
 
 function esc(s) { return String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 function host(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } }
@@ -27,7 +28,7 @@ async function currentTab() {
 
 function visible() {
   const q = $('#q').value.trim().toLowerCase();
-  return items.filter((it) => (filter === 'all' || it.kind === filter) &&
+  return items.filter((it) => (filter === 'all' || it.kind === filter) && HaloQuality.keep(it, quality) &&
     (!q || (it.name + ' ' + it.label + ' ' + it.url).toLowerCase().includes(q)));
 }
 
@@ -38,8 +39,8 @@ function render() {
   $('#chips').innerHTML = items.length ? chips.map(([k, t]) => `<button class="chip ${filter === k ? 'on' : ''}" data-k="${k}">${esc(t)}</button>`).join('') : '';
   const vis = visible();
   $('#list').innerHTML = vis.map((it) => {
-    const thumb = it.kind === 'image' ? `<img src="${esc(it.url)}" loading="lazy" alt="">` : ICON[it.kind] || '📎';
-    const sub = [LABEL[it.kind] ? LABEL[it.kind].replace(/s$/, '') : '', bytes(it.size), it.label && it.label !== it.name ? it.label : host(it.url)].filter(Boolean).join(' · ');
+    const thumb = it.kind === 'image' ? `<img src="${esc(it.shown || it.url)}" loading="lazy" alt="">` : ICON[it.kind] || '📎';
+    const sub = [HaloQuality.sizeText(it, quality) || (LABEL[it.kind] ? LABEL[it.kind].replace(/s$/, '') : ''), bytes(it.size), it.label && it.label !== it.name ? it.label : host(it.url)].filter(Boolean).join(' · ');
     return `<label class="item" title="${esc(it.url)}">
       <input type="checkbox" data-u="${esc(it.url)}" ${picked.has(it.url) ? 'checked' : ''}>
       <span class="ico">${thumb}</span>
@@ -48,6 +49,16 @@ function render() {
     </label>`;
   }).join('');
   $('#empty').hidden = items.length > 0;
+  // Quality applies to every picture and video at once.
+  const media = items.filter((it) => it.kind === 'image' || (it.kind === 'video' && it.candidates));
+  $('#qrow').hidden = !media.length;
+  document.querySelectorAll('#quality button').forEach((b) => b.classList.toggle('on', b.dataset.q === quality));
+  const checking = items.filter((it) => it.kind === 'image' && !it.checked).length;
+  const hidden = items.filter((it) => !HaloQuality.keep(it, quality)).length;
+  const bigger = items.filter((it) => it.kind === 'image' && it.w && it.shownW && it.w > it.shownW * 1.2).length;
+  $('#qnote').textContent = checking ? `Finding the biggest copy of ${checking} picture${checking === 1 ? '' : 's'}…`
+    : quality === 'large' && hidden ? `${hidden} small picture${hidden === 1 ? '' : 's'} left out (under ${HaloQuality.LARGE}px).`
+    : quality !== 'shown' && bigger ? `${bigger} picture${bigger === 1 ? ' is' : 's are'} bigger than shown on the page.` : '';
   $('#all').checked = vis.length > 0 && vis.every((it) => picked.has(it.url));
   const n = items.filter((it) => picked.has(it.url)).length;
   $('#go').disabled = n === 0;
@@ -78,6 +89,8 @@ async function load() {
     } catch (e) {}
   }
   items = res ? res.items : [];
+  let pending = 0;
+  HaloQuality.verify(items, () => { if (!pending) pending = setTimeout(() => { pending = 0; render(); }, 150); }).then(render);
   $('#pcount').textContent = items.length ? `${items.length} file${items.length === 1 ? '' : 's'} on this page` : '';
   render();
 }
@@ -132,6 +145,14 @@ $('#probe').onclick = async () => {
 };
 
 // ---------- Picking and downloading ----------
+$('#quality').onclick = (e) => {
+  const q = e.target.dataset.q;
+  if (!q) return;
+  quality = q;
+  chrome.storage.local.set({ quality });
+  render();
+};
+chrome.storage.local.get({ quality: 'best' }).then((s) => { quality = s.quality; render(); });
 $('#chips').onclick = (e) => { const k = e.target.dataset.k; if (k) { filter = k; render(); } };
 $('#q').oninput = render;
 $('#list').addEventListener('change', (e) => {
@@ -145,7 +166,8 @@ $('#list').addEventListener('click', (e) => {
   if (!u) return;
   e.preventDefault();
   const it = items.find((i) => i.url === u);
-  chrome.runtime.sendMessage({ type: 'download', url: u, name: it && it.name, referrer: tab.url });
+  const p = it ? HaloQuality.pick(it, quality) : { url: u, fallbacks: [] };
+  chrome.runtime.sendMessage({ type: 'download', url: p.url, name: it && it.kind !== 'image' ? it.name : HaloFinder.nameFrom(p.url), referrer: tab.url, fallbacks: p.fallbacks });
   e.target.textContent = '✓';
 });
 $('#all').onchange = (e) => {
@@ -153,8 +175,11 @@ $('#all').onchange = (e) => {
   render();
 };
 $('#go').onclick = async () => {
-  const list = items.filter((it) => picked.has(it.url));
-  for (const it of list) await chrome.runtime.sendMessage({ type: 'download', url: it.url, name: it.name, referrer: tab.url });
+  const list = items.filter((it) => picked.has(it.url) && HaloQuality.keep(it, quality));
+  for (const it of list) {
+    const p = HaloQuality.pick(it, quality);
+    await chrome.runtime.sendMessage({ type: 'download', url: p.url, name: it.kind === 'image' || it.candidates ? HaloFinder.nameFrom(p.url) : it.name, referrer: tab.url, fallbacks: p.fallbacks });
+  }
   $('#go').textContent = `Started ${list.length}`;
   picked.clear();
   setTimeout(render, 1200);

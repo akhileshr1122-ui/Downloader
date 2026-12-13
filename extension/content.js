@@ -33,7 +33,7 @@
 
   var layer, chip, floats = [], seen = new WeakSet();
 
-  function dl(url, name) { send({ type: 'download', url: url, name: name, referrer: location.href }); }
+  function dl(url, name, fallbacks) { send({ type: 'download', url: url, name: name, referrer: location.href, fallbacks: fallbacks || [] }); }
 
   function makeBtn(label, onClick) {
     var b = document.createElement('span');
@@ -60,6 +60,8 @@
     seen.add(el);
     var b = makeBtn(label, function () {
       var u = getUrl();
+      // Pictures come as a list: the full-size copy first, then smaller ones to fall back on.
+      if (Array.isArray(u)) { if (u.length) { dl(u[0], '', u.slice(1)); toast('Downloading the full-size picture'); } return; }
       if (!u || /^(blob|data|mediasource):/i.test(u)) toast('This video streams in pieces, so there is no single file to save.');
       else dl(u, '');
     });
@@ -76,7 +78,13 @@
       document.documentElement.appendChild(layer);
     }
     var i, list = document.querySelectorAll('video');
-    for (i = 0; i < list.length; i++) (function (v) { addFloat(v, 'Video', function () { return mediaSrc(v); }); })(list[i]);
+    for (i = 0; i < list.length; i++) (function (v) {
+      addFloat(v, 'Video', function () {
+        // Several sizes offered: take the biggest.
+        var found = F.find(document, location.href).filter(function (x) { return x.kind === 'video' && x.candidates && x.candidates.indexOf(mediaSrc(v)) >= 0; })[0];
+        return found ? found.candidates : mediaSrc(v);
+      });
+    })(list[i]);
     list = document.querySelectorAll('audio');
     for (i = 0; i < list.length; i++) (function (a) { addFloat(a, 'Audio', function () { return mediaSrc(a); }); })(list[i]);
     list = document.querySelectorAll('img');
@@ -86,7 +94,7 @@
       var r = im.getBoundingClientRect();
       if (im.naturalWidth >= 300 && r.width >= 160 && r.height >= 120) {
         n++;
-        (function (im) { addFloat(im, '', function () { return im.currentSrc || im.src; }); })(im);
+        (function (im) { addFloat(im, '', function () { return F.imageCandidates(im, location.href); }); })(im);
       }
     }
     var n;
@@ -245,7 +253,7 @@
           })).then(function () { answer({ items: found, title: doc.title, url: res.url, pages: pages.length }); });
         });
       } else if (d.action === 'download') {
-        (d.items || []).forEach(function (it) { send({ type: 'download', url: it.url, name: it.name, referrer: d.referrer }); });
+        (d.items || []).forEach(function (it) { send({ type: 'download', url: it.url, name: it.name, referrer: d.referrer, fallbacks: it.fallbacks || [] }); });
         answer({ ok: true, count: (d.items || []).length });
       } else if (d.action === 'hello') {
         answer({ version: chrome.runtime.getManifest().version });

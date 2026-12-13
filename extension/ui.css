@@ -74,3 +74,8 @@ body.window .list { max-height: none; }
 .status-bad { color: var(--red); }
 .prog { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 4px; }
 .prog i { display: block; height: 100%; background: var(--blue); }
+
+.qrow { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 600; flex-wrap: wrap; }
+.seg.small button { padding: 4px 9px; font-size: 12px; }
+.qrow .muted { font-weight: 400; flex-basis: 100%; }
+.qrow .muted:empty { display: none; }

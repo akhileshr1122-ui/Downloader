@@ -35,6 +35,15 @@
       <button id="probe" class="link">Check every link</button>
       <span id="deepStatus" class="muted small"></span>
     </div>
+    <div id="qrow" class="qrow" hidden>
+      <span>Quality</span>
+      <div class="seg small" id="quality" role="radiogroup" aria-label="Quality for all files">
+        <button data-q="best" class="on" title="The biggest copy of each picture and video">Highest</button>
+        <button data-q="large" title="Highest, and leave out small pictures">Large only</button>
+        <button data-q="shown" title="The copy shown on the page">As shown</button>
+      </div>
+      <span id="qnote" class="muted small"></span>
+    </div>
     <footer class="bar">
       <label class="check"><input type="checkbox" id="all"> <span>Select all</span></label>
       <button id="go" class="primary" disabled>Download</button>
@@ -60,6 +69,7 @@
     <label class="toggle"><span>Check every download</span><input type="checkbox" id="sCheck"></label>
   </div>
   <script src="lib/finder.js"></script>
+  <script src="lib/quality.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

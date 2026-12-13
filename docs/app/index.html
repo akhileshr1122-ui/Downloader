@@ -64,6 +64,10 @@
   .item small { display: block; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .bar { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 14px; }
   .bar label { display: flex; gap: 8px; align-items: center; font-weight: 500; cursor: pointer; }
+.qrow { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px; }
+  .seg.sm { margin: 0; }
+  .seg.sm button { padding: 6px 12px; font-size: 13px; }
+  #qnote { color: var(--muted); font-size: 13px; }
   footer { text-align: center; color: var(--muted); font-size: 13px; padding: 0 0 40px; }
 </style>
 </head>
@@ -117,6 +121,13 @@
     <div id="results" hidden>
       <div id="chips" class="chips"></div>
       <div id="items" class="items"></div>
+      <div id="qrow" class="qrow" hidden>
+        <b>Quality for all files</b>
+        <div class="seg sm" id="quality">
+          <button data-q="best" class="on">Highest</button><button data-q="large">Large only</button><button data-q="shown">As shown</button>
+        </div>
+        <span id="qnote"></span>
+      </div>
       <div class="bar">
         <label><input type="checkbox" id="all"> Select all</label>
         <button id="dl" class="primary" disabled>Download</button>
@@ -140,11 +151,14 @@
 
 <script src="lib/scanner.js"></script>
 <script src="lib/checkui.js"></script>
+<script src="lib/finder.js"></script>
+<script src="lib/quality.js"></script>
 <script>
   var $ = function (s) { return document.querySelector(s); };
   var ICON = { video: '🎬', audio: '🎵', image: '🖼', document: '📄', archive: '🗜', app: '📦', other: '📎', link: '🔗' };
   var LABEL = { video: 'Videos', audio: 'Audio', image: 'Images', document: 'Documents', archive: 'Archives', app: 'Apps', other: 'Other', link: 'Download links' };
-  var items = [], filter = 'all', picked = new Set(), pageUrl = '';
+  var items = [], filter = 'all', picked = new Set(), pageUrl = '', quality = 'best';
+  try { quality = localStorage.getItem('haloQuality') || 'best'; } catch (e) {}
   function esc(s) { return String(s || '').replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function host(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } }
 
@@ -186,12 +200,18 @@
     var chips = [['all', 'All ' + items.length]];
     Object.keys(LABEL).forEach(function (k) { if (counts[k]) chips.push([k, LABEL[k] + ' ' + counts[k]]); });
     $('#chips').innerHTML = chips.map(function (c) { return '<button class="chip' + (filter === c[0] ? ' on' : '') + '" data-k="' + c[0] + '">' + esc(c[1]) + '</button>'; }).join('');
-    var vis = items.filter(function (it) { return filter === 'all' || it.kind === filter; });
+    var vis = items.filter(function (it) { return (filter === 'all' || it.kind === filter) && HaloQuality.keep(it, quality); });
+    $('#qrow').hidden = !items.some(function (it) { return it.kind === 'image' || it.candidates; });
+    document.querySelectorAll('#quality button').forEach(function (b) { b.classList.toggle('on', b.dataset.q === quality); });
+    var checking = items.filter(function (it) { return it.kind === 'image' && !it.checked; }).length;
+    var hiddenN = items.filter(function (it) { return !HaloQuality.keep(it, quality); }).length;
+    $('#qnote').textContent = checking ? 'Finding the biggest copy of ' + checking + ' picture' + (checking === 1 ? '' : 's') + '…'
+      : quality === 'large' && hiddenN ? hiddenN + ' small picture' + (hiddenN === 1 ? '' : 's') + ' left out' : '';
     $('#items').innerHTML = vis.map(function (it) {
-      var thumb = it.kind === 'image' ? '<img src="' + esc(it.url) + '" loading="lazy" alt="">' : ICON[it.kind] || '📎';
+      var thumb = it.kind === 'image' ? '<img src="' + esc(it.shown || it.url) + '" loading="lazy" alt="">' : ICON[it.kind] || '📎';
       return '<label class="item" title="' + esc(it.url) + '"><input type="checkbox" data-u="' + esc(it.url) + '"' + (picked.has(it.url) ? ' checked' : '') + '>' +
         '<span class="ico">' + thumb + '</span><span class="t"><b>' + esc(it.name || it.url) + '</b><small>' +
-        esc([(LABEL[it.kind] || '').replace(/s$/, ''), it.label && it.label !== it.name ? it.label : host(it.url)].filter(Boolean).join(' · ')) + '</small></span></label>';
+        esc([HaloQuality.sizeText(it, quality) || (LABEL[it.kind] || '').replace(/s$/, ''), it.label && it.label !== it.name ? it.label : host(it.url)].filter(Boolean).join(' · ')) + '</small></span></label>';
     }).join('');
     $('#all').checked = vis.length > 0 && vis.every(function (it) { return picked.has(it.url); });
     var n = items.filter(function (it) { return picked.has(it.url); }).length;
@@ -219,6 +239,13 @@
       : 'No files found on that page. Some sites load files only after you log in or tap something — open the page in Chrome and use the Halo button there.';
     $('#results').hidden = !items.length;
     render();
+    var t = 0;
+    HaloQuality.verify(items, function () { if (!t) t = setTimeout(function () { t = 0; render(); }, 150); }).then(render);
+  });
+  $('#quality').addEventListener('click', function (e) {
+    var q = e.target.dataset.q; if (!q) return;
+    quality = q; try { localStorage.setItem('haloQuality', q); } catch (x) {}
+    render();
   });
   $('#chips').addEventListener('click', function (e) { if (e.target.dataset.k) { filter = e.target.dataset.k; render(); } });
   $('#items').addEventListener('change', function (e) { var u = e.target.dataset.u; if (!u) return; e.target.checked ? picked.add(u) : picked.delete(u); render(); });
@@ -227,7 +254,10 @@
     render();
   });
   $('#dl').addEventListener('click', async function () {
-    var list = items.filter(function (it) { return picked.has(it.url); });
+    var list = items.filter(function (it) { return picked.has(it.url) && HaloQuality.keep(it, quality); }).map(function (it) {
+      var p = HaloQuality.pick(it, quality);
+      return { url: p.url, fallbacks: p.fallbacks, name: it.kind === 'image' || it.candidates ? '' : it.name };
+    });
     var r = await ext('download', { items: list, referrer: pageUrl });
     $('#dl').textContent = r ? 'Started ' + list.length : 'Couldn’t reach the extension';
     picked.clear();
