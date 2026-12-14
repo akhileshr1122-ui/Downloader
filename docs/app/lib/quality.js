@@ -65,12 +65,12 @@
       if (mode === 'shown') return it.shownW ? it.shownW + ' × ' + it.shownH : '';
       if (!it.checked) return 'checking size…';
       if (!it.w) return '';
-      var up = it.shownW && it.w > it.shownW * 1.2 ? ' (full size)' : '';
+      var up = it.fromPage ? ' (from its photo page)' : it.shownW && it.w > it.shownW * 1.2 ? ' (full size)' : '';
       return it.w + ' × ' + it.h + up;
     }
     if (it.kind === 'video' && it.quality) return mode === 'shown' ? 'as shown' : it.quality;
     return '';
   }
 
-  root.HaloQuality = { verify: verify, pick: pick, keep: keep, sizeText: sizeText, LARGE: LARGE };
+  root.HaloQuality = { measure: measure, verify: verify, pick: pick, keep: keep, sizeText: sizeText, LARGE: LARGE };
 })(typeof self !== 'undefined' ? self : this);

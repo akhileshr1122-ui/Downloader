@@ -22,7 +22,7 @@ jobs:
           for f in app/src/main/assets/*.js extension/*.js extension/lib/*.js; do node --check "$f"; done
           # The Chrome extension and web app share these files with the Android app; keep them in step.
           cmp app/src/main/assets/flow.js extension/lib/flow.js
-          for f in scanner.js checkui.js checkui.css quality.js finder.js; do cmp extension/lib/$f docs/app/lib/$f; done
+          for f in scanner.js checkui.js checkui.css quality.js finder.js deep.js; do cmp extension/lib/$f docs/app/lib/$f; done
           node -e "JSON.parse(require('fs').readFileSync('extension/manifest.json'))"
           cd tests/flow && npm install --no-audit --no-fund --silent && npm test
 

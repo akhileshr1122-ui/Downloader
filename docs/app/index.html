@@ -153,10 +153,12 @@
 <script src="lib/checkui.js"></script>
 <script src="lib/finder.js"></script>
 <script src="lib/quality.js"></script>
+<script src="lib/deep.js"></script>
 <script>
   var $ = function (s) { return document.querySelector(s); };
   var ICON = { video: '🎬', audio: '🎵', image: '🖼', document: '📄', archive: '🗜', app: '📦', other: '📎', link: '🔗' };
   var LABEL = { video: 'Videos', audio: 'Audio', image: 'Images', document: 'Documents', archive: 'Archives', app: 'Apps', other: 'Other', link: 'Download links' };
+  var deepWork = null;
   var items = [], filter = 'all', picked = new Set(), pageUrl = '', quality = 'best';
   try { quality = localStorage.getItem('haloQuality') || 'best'; } catch (e) {}
   function esc(s) { return String(s || '').replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -174,7 +176,7 @@
       var id = Math.random().toString(36).slice(2);
       waiting[id] = resolve;
       window.postMessage(Object.assign({ halo: 'request', id: id, action: action }, data || {}), '*');
-      setTimeout(function () { if (waiting[id]) { delete waiting[id]; resolve(null); } }, action === 'scan' ? 120000 : 1500);
+      setTimeout(function () { if (waiting[id]) { delete waiting[id]; resolve(null); } }, action === 'scan' || action === 'fetch' || action === 'render' ? 120000 : 1500);
     });
   }
   function hasExt() { return !!document.documentElement.getAttribute('data-halo-extension'); }
@@ -204,8 +206,10 @@
     $('#qrow').hidden = !items.some(function (it) { return it.kind === 'image' || it.candidates; });
     document.querySelectorAll('#quality button').forEach(function (b) { b.classList.toggle('on', b.dataset.q === quality); });
     var checking = items.filter(function (it) { return it.kind === 'image' && !it.checked; }).length;
+    var opening = items.filter(function (it) { return it.kind === 'image' && it.page && !it.deepDone; }).length;
     var hiddenN = items.filter(function (it) { return !HaloQuality.keep(it, quality); }).length;
     $('#qnote').textContent = checking ? 'Finding the biggest copy of ' + checking + ' picture' + (checking === 1 ? '' : 's') + '…'
+      : opening && quality !== 'shown' ? 'Opening ' + opening + ' photo page' + (opening === 1 ? '' : 's') + ' to find the full size…'
       : quality === 'large' && hiddenN ? hiddenN + ' small picture' + (hiddenN === 1 ? '' : 's') + ' left out' : '';
     $('#items').innerHTML = vis.map(function (it) {
       var thumb = it.kind === 'image' ? '<img src="' + esc(it.shown || it.url) + '" loading="lazy" alt="">' : ICON[it.kind] || '📎';
@@ -240,7 +244,11 @@
     $('#results').hidden = !items.length;
     render();
     var t = 0;
-    HaloQuality.verify(items, function () { if (!t) t = setTimeout(function () { t = 0; render(); }, 150); }).then(render);
+    var later = function () { if (!t) t = setTimeout(function () { t = 0; render(); }, 150); };
+    // Check real sizes, then open the photo page behind each thumbnail for the full-size picture.
+    deepWork = HaloQuality.verify(items, later)
+      .then(function () { return HaloDeep.upgradeAll(items, function (u) { return ext('fetch', { url: u }); }, function (u) { return ext('render', { url: u }); }, later); })
+      .then(function () { deepWork = null; render(); });
   });
   $('#quality').addEventListener('click', function (e) {
     var q = e.target.dataset.q; if (!q) return;
@@ -254,6 +262,7 @@
     render();
   });
   $('#dl').addEventListener('click', async function () {
+    if (deepWork && quality !== 'shown') { $('#dl').disabled = true; $('#dl').textContent = 'Finding full sizes…'; await deepWork; }
     var list = items.filter(function (it) { return picked.has(it.url) && HaloQuality.keep(it, quality); }).map(function (it) {
       var p = HaloQuality.pick(it, quality);
       return { url: p.url, fallbacks: p.fallbacks, name: it.kind === 'image' || it.candidates ? '' : it.name };

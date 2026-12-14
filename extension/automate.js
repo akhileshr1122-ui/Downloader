@@ -147,7 +147,7 @@ $('#recNew').onclick = async () => {
   const t = await pickTarget();
   await chrome.storage.session.set({ recTab: t.id, recSteps: [{ kind: 'open', url: t.url }] });
   try { await chrome.tabs.sendMessage(t.id, { type: 'record', on: true }); } catch (e) {
-    await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['lib/finder.js', 'content.js', 'lib/flow.js'] });
+    await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['lib/finder.js', 'lib/quality.js', 'lib/deep.js', 'content.js', 'lib/flow.js'] });
     await chrome.tabs.sendMessage(t.id, { type: 'record', on: true });
   }
   $('#home').hidden = true; $('#recording').hidden = false;
@@ -202,7 +202,7 @@ async function pickOnPage(kind) {
   const t = await pickTarget();
   await chrome.storage.session.set({ lastPick: null });
   try { await chrome.tabs.sendMessage(t.id, { type: 'pick', kind }); } catch (e) {
-    await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['lib/finder.js', 'content.js', 'lib/flow.js'] });
+    await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['lib/finder.js', 'lib/quality.js', 'lib/deep.js', 'content.js', 'lib/flow.js'] });
     await chrome.tabs.sendMessage(t.id, { type: 'pick', kind });
   }
   await focusTab(t.id);
@@ -313,7 +313,7 @@ async function ensureReady(tabId) {
     } catch (e) {
       const t = await chrome.tabs.get(tabId).catch(() => null);
       if (t && t.status === 'complete' && /^https?:/.test(t.url)) {
-        try { await chrome.scripting.executeScript({ target: { tabId }, files: ['lib/finder.js', 'content.js', 'lib/flow.js'] }); } catch (x) {}
+        try { await chrome.scripting.executeScript({ target: { tabId }, files: ['lib/finder.js', 'lib/quality.js', 'lib/deep.js', 'content.js', 'lib/flow.js'] }); } catch (x) {}
       }
     }
     await sleep(500);
@@ -435,9 +435,14 @@ async function runStep(s, row, ctx) {
       const list = (res.items || []).filter((it) => kind === 'all' || it.kind === kind);
       // Uses the quality chosen in the Halo popup (biggest copy by default).
       const { quality = 'best' } = await chrome.storage.local.get('quality');
+      if (quality !== 'shown' && list.some((it) => it.page)) {
+        status('Opening photo pages to find full-size pictures…');
+        await HaloQuality.verify(list);
+        await HaloDeep.upgradeAll(list, (url) => chrome.runtime.sendMessage({ type: 'fetchPage', url }), (url) => chrome.runtime.sendMessage({ type: 'renderPage', url }));
+      }
       for (const it of list) {
         const c = it.candidates && it.candidates.length ? it.candidates : [it.url];
-        const url = quality === 'shown' && it.shown ? it.shown : c[0];
+        const url = quality === 'shown' && it.shown ? it.shown : it.bestUrl || c[0];
         await chrome.runtime.sendMessage({ type: 'download', url, name: it.candidates ? HaloFinder.nameFrom(url) : it.name, referrer: res.url, fallbacks: c.filter((u) => u !== url) });
       }
       ctx.downloads += list.length;

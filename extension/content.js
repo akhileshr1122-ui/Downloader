@@ -62,6 +62,18 @@
       var u = getUrl();
       // Pictures come as a list: the full-size copy first, then smaller ones to fall back on.
       if (Array.isArray(u)) { if (u.length) { dl(u[0], '', u.slice(1)); toast('Downloading the full-size picture'); } return; }
+      if (u && u.item) {
+        var it = u.item, cands = it.candidates || [it.url];
+        if (!it.page) { dl(cands[0], '', cands.slice(1)); toast('Downloading the full-size picture'); return; }
+        // The thumbnail links to its own photo page: get the full size from there.
+        toast('Opening the photo\u2019s page to find the full size…');
+        HaloDeep.resolve(it, function (url) { return send({ type: 'fetchPage', url: url }); }, function (url) { return send({ type: 'renderPage', url: url }); })
+          .then(function (r) {
+            if (r) { dl(r.url, '', cands); toast('Downloading the full-size picture (' + r.w + ' × ' + r.h + ')'); }
+            else { dl(cands[0], '', cands.slice(1)); toast('Downloading the biggest copy Halo could find'); }
+          });
+        return;
+      }
       if (!u || /^(blob|data|mediasource):/i.test(u)) toast('This video streams in pieces, so there is no single file to save.');
       else dl(u, '');
     });
@@ -94,7 +106,12 @@
       var r = im.getBoundingClientRect();
       if (im.naturalWidth >= 300 && r.width >= 160 && r.height >= 120) {
         n++;
-        (function (im) { addFloat(im, '', function () { return F.imageCandidates(im, location.href); }); })(im);
+        (function (im) {
+          addFloat(im, '', function () {
+            var it = F.find({ querySelectorAll: function (q) { return q === 'img' ? [im] : []; } }, location.href)[0];
+            return it ? { item: it } : F.imageCandidates(im, location.href);
+          });
+        })(im);
       }
     }
     var n;
@@ -255,6 +272,10 @@
       } else if (d.action === 'download') {
         (d.items || []).forEach(function (it) { send({ type: 'download', url: it.url, name: it.name, referrer: d.referrer, fallbacks: it.fallbacks || [] }); });
         answer({ ok: true, count: (d.items || []).length });
+      } else if (d.action === 'fetch') {
+        send({ type: 'fetchPage', url: d.url }).then(answer);
+      } else if (d.action === 'render') {
+        send({ type: 'renderPage', url: d.url }).then(answer);
       } else if (d.action === 'hello') {
         answer({ version: chrome.runtime.getManifest().version });
       }

@@ -146,6 +146,33 @@ async function openList(tab) {
   chrome.windows.create({ url: 'popup.html?tab=' + (tab ? tab.id : ''), type: 'popup', width: 440, height: 680 });
 }
 
+// Opens a page in a background tab (for sites that build pages with scripts), lists its files, closes it.
+let renderSlots = 2;
+async function renderPage(url) {
+  while (renderSlots <= 0) await new Promise((r) => setTimeout(r, 300));
+  renderSlots--;
+  let t;
+  try {
+    t = await chrome.tabs.create({ url, active: false });
+    for (let i = 0; i < 100; i++) {
+      await new Promise((r) => setTimeout(r, 300));
+      const cur = await chrome.tabs.get(t.id);
+      if (cur.status === 'complete') break;
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+    let res = null;
+    for (let i = 0; i < 6 && !res; i++) {
+      try { res = await chrome.tabs.sendMessage(t.id, { type: 'collect' }); } catch (e) { await new Promise((r) => setTimeout(r, 500)); }
+    }
+    return res;
+  } catch (e) {
+    return null;
+  } finally {
+    renderSlots++;
+    if (t) chrome.tabs.remove(t.id).catch(() => {});
+  }
+}
+
 // ---------- Messages ----------
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const tab = sender.tab;
@@ -189,6 +216,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           return { isFile: false };
         }
       }
+      case 'renderPage':
+        return renderPage(msg.url);
       case 'hello': {
         const { recTab } = await chrome.storage.session.get('recTab');
         return { recording: !!tab && recTab === tab.id };

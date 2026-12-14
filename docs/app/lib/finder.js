@@ -174,9 +174,15 @@
         if (im.naturalWidth) { dup.shownW = im.naturalWidth; dup.shownH = im.naturalHeight; }
         continue;
       }
+      // A thumbnail that links to its own photo page: the full size is probably there.
+      var plink = im.closest && im.closest('a[href]'), page = '';
+      if (plink) {
+        var ph = abs(plink.getAttribute('href'), base);
+        if (ph && /^https?:/i.test(ph) && !ANY.test(ph) && ph.split('#')[0] !== String(base).split('#')[0]) page = ph;
+      }
       add(cands[0], 'image', im.getAttribute('alt'), {
-        candidates: cands, shown: shownUrl,
-        shownW: im.naturalWidth || 0, shownH: im.naturalHeight || 0
+        candidates: cands, shown: shownUrl, page: page,
+        shownW: im.naturalWidth || +im.getAttribute('width') || 0, shownH: im.naturalHeight || +im.getAttribute('height') || 0
       });
       cands.forEach(function (u) { seen[u] = 1; });
     }

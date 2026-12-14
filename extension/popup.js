@@ -10,6 +10,9 @@ let items = [];
 let filter = 'all';
 let picked = new Set();
 let quality = 'best';
+let deepWork = null;
+const fetchHtml = (url) => chrome.runtime.sendMessage({ type: 'fetchPage', url });
+const renderPage = (url) => chrome.runtime.sendMessage({ type: 'renderPage', url });
 
 function esc(s) { return String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 function host(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } }
@@ -54,9 +57,11 @@ function render() {
   $('#qrow').hidden = !media.length;
   document.querySelectorAll('#quality button').forEach((b) => b.classList.toggle('on', b.dataset.q === quality));
   const checking = items.filter((it) => it.kind === 'image' && !it.checked).length;
+  const opening = items.filter((it) => it.kind === 'image' && it.page && !it.deepDone).length;
   const hidden = items.filter((it) => !HaloQuality.keep(it, quality)).length;
   const bigger = items.filter((it) => it.kind === 'image' && it.w && it.shownW && it.w > it.shownW * 1.2).length;
   $('#qnote').textContent = checking ? `Finding the biggest copy of ${checking} picture${checking === 1 ? '' : 's'}…`
+    : opening && quality !== 'shown' ? `Opening ${opening} photo page${opening === 1 ? '' : 's'} to find the full size…`
     : quality === 'large' && hidden ? `${hidden} small picture${hidden === 1 ? '' : 's'} left out (under ${HaloQuality.LARGE}px).`
     : quality !== 'shown' && bigger ? `${bigger} picture${bigger === 1 ? ' is' : 's are'} bigger than shown on the page.` : '';
   $('#all').checked = vis.length > 0 && vis.every((it) => picked.has(it.url));
@@ -84,13 +89,17 @@ async function load() {
   if (!res) {
     // The page was open before Halo was installed: add Halo to it now.
     try {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['lib/finder.js', 'content.js', 'lib/flow.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['lib/finder.js', 'lib/quality.js', 'lib/deep.js', 'content.js', 'lib/flow.js'] });
       res = await chrome.tabs.sendMessage(tab.id, { type: 'collect', links: true });
     } catch (e) {}
   }
   items = res ? res.items : [];
   let pending = 0;
-  HaloQuality.verify(items, () => { if (!pending) pending = setTimeout(() => { pending = 0; render(); }, 150); }).then(render);
+  const later = () => { if (!pending) pending = setTimeout(() => { pending = 0; render(); }, 150); };
+  // Check real sizes, then open the photo page behind each thumbnail for the full-size picture.
+  deepWork = HaloQuality.verify(items, later)
+    .then(() => HaloDeep.upgradeAll(items, fetchHtml, renderPage, later))
+    .then(() => { deepWork = null; render(); });
   $('#pcount').textContent = items.length ? `${items.length} file${items.length === 1 ? '' : 's'} on this page` : '';
   render();
 }
@@ -175,6 +184,12 @@ $('#all').onchange = (e) => {
   render();
 };
 $('#go').onclick = async () => {
+  // Still finding full sizes: finish that first so every file comes out big.
+  if (deepWork && quality !== 'shown') {
+    $('#go').disabled = true;
+    $('#go').textContent = 'Finding full sizes…';
+    await deepWork;
+  }
   const list = items.filter((it) => picked.has(it.url) && HaloQuality.keep(it, quality));
   for (const it of list) {
     const p = HaloQuality.pick(it, quality);
