@@ -270,7 +270,7 @@
           })).then(function () { answer({ items: found, title: doc.title, url: res.url, pages: pages.length }); });
         });
       } else if (d.action === 'download') {
-        (d.items || []).forEach(function (it) { send({ type: 'download', url: it.url, name: it.name, referrer: d.referrer, fallbacks: it.fallbacks || [] }); });
+        send({ type: 'queue', items: (d.items || []).map(function (it) { return { url: it.url, name: it.name, referrer: d.referrer, fallbacks: it.fallbacks || [] }; }), label: 'Halo web app' });
         answer({ ok: true, count: (d.items || []).length });
       } else if (d.action === 'fetch') {
         send({ type: 'fetchPage', url: d.url }).then(answer);

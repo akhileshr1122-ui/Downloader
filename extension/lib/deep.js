@@ -104,7 +104,7 @@
 
   // Runs resolve over many items (a few at a time) and updates each item that got bigger.
   async function upgradeAll(items, fetchHtml, renderPage, onUpdate) {
-    var queue = items.filter(function (it) { return it.kind === 'image' && it.page && !it.deepDone; }).slice(0, 300);
+    var queue = items.filter(function (it) { return it.kind === 'image' && it.page && !it.deepDone; });
     async function worker() {
       while (queue.length) {
         var it = queue.shift();

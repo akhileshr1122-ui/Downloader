@@ -183,22 +183,46 @@ $('#all').onchange = (e) => {
   visible().forEach((it) => (e.target.checked ? picked.add(it.url) : picked.delete(it.url)));
   render();
 };
+// Download: the whole selection goes to Halo's background, which downloads a few at a time and
+// keeps going after this popup closes. Pictures whose full size is on a photo page are finished
+// there too.
 $('#go').onclick = async () => {
-  // Still finding full sizes: finish that first so every file comes out big.
-  if (deepWork && quality !== 'shown') {
-    $('#go').disabled = true;
-    $('#go').textContent = 'Finding full sizes…';
-    await deepWork;
-  }
   const list = items.filter((it) => picked.has(it.url) && HaloQuality.keep(it, quality));
-  for (const it of list) {
+  const job = list.map((it) => {
+    if (quality !== 'shown' && it.kind === 'image' && it.page && !it.deepDone) {
+      return { needsDeep: true, kind: 'image', url: it.url, page: it.page, shown: it.shown, shownW: it.shownW, shownH: it.shownH,
+        candidates: it.candidates, bestUrl: it.bestUrl, w: it.w, h: it.h, checked: it.checked };
+    }
     const p = HaloQuality.pick(it, quality);
-    await chrome.runtime.sendMessage({ type: 'download', url: p.url, name: it.kind === 'image' || it.candidates ? HaloFinder.nameFrom(p.url) : it.name, referrer: tab.url, fallbacks: p.fallbacks });
-  }
-  $('#go').textContent = `Started ${list.length}`;
+    return { url: p.url, name: it.kind === 'image' || it.candidates ? HaloFinder.nameFrom(p.url) : it.name, fallbacks: p.fallbacks };
+  });
+  $('#go').disabled = true;
+  await chrome.runtime.sendMessage({ type: 'startJob', items: job, referrer: tab.url, label: tab.title });
   picked.clear();
-  setTimeout(render, 1200);
+  render();
+  showJob();
 };
+
+async function showJob() {
+  const r = await chrome.runtime.sendMessage({ type: 'jobState' }).catch(() => null);
+  const j = r && r.job;
+  const box = $('#job');
+  if (!j || (j.finished && Date.now() - (j.finishedAt || 0) > 10 * 60000)) { box.hidden = true; return; }
+  box.hidden = false;
+  const finished = j.done + j.failed;
+  box.className = 'job' + (j.finished ? (j.failed ? ' bad' : ' done') : '');
+  $('#jobText').textContent = j.finished
+    ? (j.failed ? `Downloaded ${j.done} of ${j.total}` : `Downloaded all ${j.total} files`)
+    : `Downloading ${finished} of ${j.total}`;
+  $('#jobBar').style.width = (j.total ? Math.round((finished / j.total) * 100) : 0) + '%';
+  $('#jobSub').textContent = j.finished
+    ? (j.failed ? `${j.failed} couldn\u2019t be downloaded: ${j.failedNames.slice(0, 3).join(', ')}${j.failed > 3 ? '…' : ''}` : 'Saved to Downloads/Halo Downloader')
+    : [j.preparing ? `finding the full size of ${j.preparing} picture${j.preparing === 1 ? '' : 's'}` : '', `${r.active} downloading now`, r.queued ? `${r.queued} waiting` : '', j.failed ? `${j.failed} failed` : ''].filter(Boolean).join(' · ') + ' — you can close this.';
+  $('#jobCancel').hidden = j.finished;
+}
+$('#jobCancel').onclick = async () => { await chrome.runtime.sendMessage({ type: 'cancelJob' }); showJob(); };
+showJob();
+setInterval(showJob, 1000);
 
 // ---------- Downloads tab ----------
 async function renderFiles() {

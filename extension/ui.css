@@ -79,3 +79,9 @@ body.window .list { max-height: none; }
 .seg.small button { padding: 4px 9px; font-size: 12px; }
 .qrow .muted { font-weight: 400; flex-basis: 100%; }
 .qrow .muted:empty { display: none; }
+
+.job { margin: 12px 14px 4px; padding: 12px 14px; border-radius: 14px; background: #eaf3ff; }
+.job.done { background: #effaf2; }
+.job.bad { background: #fff8eb; }
+.jobtop { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.job .prog { background: rgba(0,0,0,.08); height: 5px; margin: 8px 0 6px; }

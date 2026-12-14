@@ -26,42 +26,153 @@ function nameFromUrl(u) {
 }
 
 // ---------- Downloads ----------
-// If a bigger copy of a picture doesn't exist after all, try the next address.
-const fallbacks = new Map();
-chrome.downloads.onChanged.addListener((d) => {
-  if (!d.state || d.state.current !== 'interrupted' || !fallbacks.has(d.id)) return;
-  const f = fallbacks.get(d.id);
-  fallbacks.delete(d.id);
-  const err = (d.error && d.error.current) || '';
-  if (!/^(SERVER_|NETWORK_)/.test(err) || !f.rest.length) return;
-  chrome.downloads.erase({ id: d.id }).catch(() => {});
-  download(f.rest[0], f.name, f.referrer, f.rest.slice(1));
-});
+// Big batches go through a queue: at most MAX_ACTIVE at once (sites refuse too many at a time),
+// kept in session storage so it carries on after the popup closes or this worker restarts.
+const MAX_ACTIVE = 6;
+let state = null; // { queue: [], active: {id: item}, fallbacks: {id: item}, job: {...} }
 
-async function download(url, name, referrer, rest) {
-  const folder = 'Halo Downloader/' + sanitize(siteOf(referrer || url));
-  const file = sanitize(name || nameFromUrl(url));
+async function loadState() {
+  if (state) return state;
+  const { dlState } = await chrome.storage.session.get('dlState');
+  state = dlState || { queue: [], active: {}, fallbacks: {}, job: null };
+  return state;
+}
+let saving = null;
+function saveState() {
+  // Coalesce rapid saves.
+  if (saving) return saving;
+  saving = new Promise((r) => setTimeout(r, 200)).then(() => chrome.storage.session.set({ dlState: state })).finally(() => { saving = null; });
+  return saving;
+}
+
+let mineQueue = Promise.resolve();
+function remember(id) {
+  // One at a time, so ids from many downloads at once aren't lost.
+  mineQueue = mineQueue.then(async () => {
+    const { mine = [] } = await chrome.storage.local.get('mine');
+    mine.unshift(id);
+    await chrome.storage.local.set({ mine: mine.slice(0, 2000) });
+  });
+  return mineQueue;
+}
+
+async function startDownload(it) {
+  const folder = 'Halo Downloader/' + sanitize(siteOf(it.referrer || it.url));
+  const file = sanitize(it.name || nameFromUrl(it.url));
+  let id;
   try {
-    const id = await chrome.downloads.download({
-      url,
+    id = await chrome.downloads.download({
+      url: it.url,
       filename: file && file !== 'download' ? folder + '/' + file : undefined,
       conflictAction: 'uniquify',
       saveAs: false,
     });
-    if (rest && rest.length) fallbacks.set(id, { rest, name, referrer });
-    const { mine = [] } = await chrome.storage.local.get('mine');
-    mine.unshift(id);
-    await chrome.storage.local.set({ mine: mine.slice(0, 500) });
-    return { ok: true, id };
   } catch (e) {
     // Some sites refuse a folder in the name; fall back to Chrome's own choice.
-    try {
-      const id = await chrome.downloads.download({ url, conflictAction: 'uniquify' });
-      return { ok: true, id };
-    } catch (e2) {
-      return { ok: false, error: String(e2.message || e2) };
-    }
+    try { id = await chrome.downloads.download({ url: it.url, conflictAction: 'uniquify', saveAs: false }); } catch (e2) { return { ok: false, error: String(e2.message || e2) }; }
   }
+  remember(id);
+  return { ok: true, id };
+}
+
+// A single download (a ⬇ button, one row in the popup): starts right away.
+async function download(url, name, referrer, rest) {
+  await loadState();
+  const it = { url, name, referrer, rest: rest || [] };
+  const r = await startDownload(it);
+  if (r.ok && it.rest.length) { state.fallbacks[r.id] = it; saveState(); }
+  return r;
+}
+
+// Many downloads: queue them.
+async function enqueue(items, label) {
+  await loadState();
+  const fresh = !state.job || state.job.finished;
+  if (fresh) state.job = { label: label || '', total: 0, done: 0, failed: 0, failedNames: [], started: Date.now(), preparing: 0, finished: false };
+  state.job.total += items.length;
+  state.job.finished = false;
+  items.forEach((x) => state.queue.push({ url: x.url, name: x.name || '', referrer: x.referrer || '', rest: x.fallbacks || [] }));
+  await saveState();
+  pump();
+  return { ok: true, queued: items.length, total: state.job.total };
+}
+
+let pumping = false;
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  try {
+    await loadState();
+    while (state.queue.length && Object.keys(state.active).length < MAX_ACTIVE) {
+      const it = state.queue.shift();
+      const r = await startDownload(it);
+      if (r.ok) state.active[r.id] = it;
+      else { state.job.failed++; state.job.failedNames.push(it.name || nameFromUrl(it.url)); }
+    }
+    await saveState();
+    progress();
+  } finally {
+    pumping = false;
+  }
+}
+
+function progress() {
+  const j = state.job;
+  if (!j) return;
+  const left = state.queue.length + Object.keys(state.active).length;
+  if (!left && !j.preparing && !j.finished) {
+    j.finished = true;
+    j.finishedAt = Date.now();
+    chrome.notifications.create('halo-job', {
+      type: 'basic', iconUrl: 'icons/128.png',
+      title: j.failed ? `Downloaded ${j.done} of ${j.total}` : `Downloaded all ${j.total} files`,
+      message: j.failed ? `${j.failed} couldn\u2019t be downloaded: ${j.failedNames.slice(0, 3).join(', ')}${j.failed > 3 ? '…' : ''}` : (j.label || 'Saved to Downloads/Halo Downloader'),
+    });
+    saveState();
+  }
+  chrome.action.setBadgeBackgroundColor({ color: '#007AFF' });
+  chrome.action.setBadgeText({ text: left ? String(left > 999 ? '999+' : left) : '' });
+}
+
+chrome.downloads.onChanged.addListener(async (d) => {
+  if (!d.state || (d.state.current !== 'complete' && d.state.current !== 'interrupted')) return;
+  await loadState();
+  const inJob = state.active[d.id];
+  const it = inJob || state.fallbacks[d.id];
+  if (!it) return;
+  delete state.active[d.id];
+  delete state.fallbacks[d.id];
+  const err = (d.error && d.error.current) || '';
+  if (d.state.current === 'interrupted' && /^(SERVER_|NETWORK_)/.test(err) && it.rest && it.rest.length) {
+    // The bigger copy wasn't there: try the next address.
+    chrome.downloads.erase({ id: d.id }).catch(() => {});
+    const next = { ...it, url: it.rest[0], rest: it.rest.slice(1) };
+    const r = await startDownload(next);
+    if (r.ok) { if (inJob) state.active[r.id] = next; else state.fallbacks[r.id] = next; }
+    else if (inJob) { state.job.failed++; state.job.failedNames.push(it.name || nameFromUrl(it.url)); }
+  } else if (inJob) {
+    if (d.state.current === 'complete') state.job.done++;
+    else if (err !== 'USER_CANCELED') { state.job.failed++; state.job.failedNames.push(it.name || nameFromUrl(it.url)); }
+    else state.job.total--;
+  }
+  await saveState();
+  pump();
+});
+
+// If this worker restarted with downloads still queued, carry on.
+loadState().then(async () => {
+  // Downloads that finished while it was asleep.
+  for (const id of Object.keys(state.active)) {
+    const [d] = await chrome.downloads.search({ id: +id });
+    if (!d || d.state !== 'in_progress') { delete state.active[id]; if (d && d.state === 'complete') state.job && state.job.done++; }
+  }
+  pump();
+});
+
+// Offscreen page: finds full-size pictures for a big batch even after the popup closes.
+async function ensureOffscreen() {
+  if (await chrome.offscreen.hasDocument()) return;
+  await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['DOM_PARSER'], justification: 'Find the full-size picture on each photo page' });
 }
 
 // Every finished download (Halo's or any other) gets its name and type checked.
@@ -175,11 +286,53 @@ async function renderPage(url) {
 
 // ---------- Messages ----------
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg && msg.target === 'offscreen') return; // for the offscreen page, not us
   const tab = sender.tab;
   (async () => {
     switch (msg.type) {
       case 'download':
         return download(msg.url, msg.name, msg.referrer, msg.fallbacks || []);
+      case 'queue':
+        return enqueue(msg.items, msg.label);
+      case 'startJob': {
+        // Pictures still need their full size found: hand them to the offscreen page, which
+        // queues each one as soon as it's ready. Everything else is queued now.
+        await loadState();
+        const ready = msg.items.filter((x) => !x.needsDeep);
+        const deep = msg.items.filter((x) => x.needsDeep);
+        if (ready.length) await enqueue(ready.map((x) => ({ ...x, referrer: msg.referrer })), msg.label);
+        if (deep.length) {
+          if (!state.job || state.job.finished) await enqueue([], msg.label);
+          state.job.preparing += deep.length;
+          await saveState();
+          await ensureOffscreen();
+          chrome.runtime.sendMessage({ target: 'offscreen', type: 'deep', items: deep, referrer: msg.referrer });
+        }
+        progress();
+        return { ok: true };
+      }
+      case 'prepared': {
+        // From the offscreen page: one picture's full size is known.
+        await loadState();
+        if (state.job) state.job.preparing = Math.max(0, state.job.preparing - 1);
+        state.queue.push({ url: msg.item.url, name: msg.item.name || '', referrer: msg.item.referrer || '', rest: msg.item.fallbacks || [] });
+        await saveState();
+        pump();
+        if (state.job && !state.job.preparing) chrome.offscreen.closeDocument().catch(() => {});
+        return { ok: true };
+      }
+      case 'jobState':
+        await loadState();
+        return { job: state.job, queued: state.queue.length, active: Object.keys(state.active).length };
+      case 'cancelJob':
+        await loadState();
+        for (const id of Object.keys(state.active)) chrome.downloads.cancel(+id).catch(() => {});
+        if (state.job) { state.job.total = state.job.done + state.job.failed; state.job.preparing = 0; }
+        state.queue = []; state.active = {};
+        chrome.offscreen.closeDocument().catch(() => {});
+        await saveState();
+        progress();
+        return { ok: true };
       case 'count':
         if (tab) {
           const { warnings = {} } = await chrome.storage.local.get('warnings');

@@ -440,11 +440,12 @@ async function runStep(s, row, ctx) {
         await HaloQuality.verify(list);
         await HaloDeep.upgradeAll(list, (url) => chrome.runtime.sendMessage({ type: 'fetchPage', url }), (url) => chrome.runtime.sendMessage({ type: 'renderPage', url }));
       }
-      for (const it of list) {
+      const batch = list.map((it) => {
         const c = it.candidates && it.candidates.length ? it.candidates : [it.url];
         const url = quality === 'shown' && it.shown ? it.shown : it.bestUrl || c[0];
-        await chrome.runtime.sendMessage({ type: 'download', url, name: it.candidates ? HaloFinder.nameFrom(url) : it.name, referrer: res.url, fallbacks: c.filter((u) => u !== url) });
-      }
+        return { url, name: it.candidates ? HaloFinder.nameFrom(url) : it.name, referrer: res.url, fallbacks: c.filter((u) => u !== url) };
+      });
+      await chrome.runtime.sendMessage({ type: 'queue', items: batch, label: cur.name });
       ctx.downloads += list.length;
       log('downloading ' + list.length + ' files');
       return;
@@ -537,7 +538,9 @@ async function startRun() {
     }
     // Wait for downloads this run started.
     for (let i = 0; i < 1800 && !running.stop; i++) {
-      const active = (await chrome.downloads.search({ state: 'in_progress', startedAfter: startedAt })).length;
+      const js = await chrome.runtime.sendMessage({ type: 'jobState' }).catch(() => null);
+      const waiting = js && js.job && !js.job.finished ? js.queued + (js.job.preparing || 0) : 0;
+      const active = (await chrome.downloads.search({ state: 'in_progress', startedAfter: startedAt })).length + waiting;
       if (!active) break;
       status('Waiting for ' + active + ' download' + (active === 1 ? '' : 's') + ' to finish');
       await sleep(1000);
