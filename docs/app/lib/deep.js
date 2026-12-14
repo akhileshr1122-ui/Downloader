@@ -104,7 +104,12 @@
 
   // Runs resolve over many items (a few at a time) and updates each item that got bigger.
   async function upgradeAll(items, fetchHtml, renderPage, onUpdate) {
-    var queue = items.filter(function (it) { return it.kind === 'image' && it.page && !it.deepDone; });
+    // Already have a big copy (e.g. the site's original): no need to open the photo page.
+    var queue = items.filter(function (it) {
+      if (it.kind !== 'image' || !it.page || it.deepDone) return false;
+      if (it.w && (Math.max(it.w, it.h) >= 2000 || (it.shownW && it.w >= it.shownW * 2))) { it.deepDone = true; return false; }
+      return true;
+    });
     async function worker() {
       while (queue.length) {
         var it = queue.shift();

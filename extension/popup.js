@@ -104,6 +104,34 @@ async function load() {
   render();
 }
 
+// ---------- Infinite scroll ----------
+// Pages that load more as you scroll: scroll to the end so everything is listed.
+let scrollingNow = false;
+$('#scroll').onclick = async () => {
+  if (scrollingNow) { chrome.tabs.sendMessage(tab.id, { type: 'scrollStop' }); return; }
+  scrollingNow = true;
+  $('#scroll').textContent = '■ Stop scrolling';
+  $('#deepStatus').textContent = 'Scrolling the page to load everything…';
+  const res = await chrome.tabs.sendMessage(tab.id, { type: 'scrollAll' }).catch(() => null);
+  scrollingNow = false;
+  $('#scroll').textContent = '⇣ Scroll to the end';
+  if (!res) { $('#deepStatus').textContent = 'Couldn\u2019t scroll this page.'; return; }
+  const before = items.length;
+  merge(res.items);
+  $('#pcount').textContent = `${items.length} files on this page`;
+  $('#deepStatus').textContent = `Loaded everything — ${items.length - before} more found.`;
+  render();
+  // New pictures need their full size found too.
+  let pending = 0;
+  const later = () => { if (!pending) pending = setTimeout(() => { pending = 0; render(); }, 150); };
+  deepWork = HaloQuality.verify(items, later).then(() => HaloDeep.upgradeAll(items, fetchHtml, renderPage, later)).then(() => { deepWork = null; render(); });
+};
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg.type === 'scrollProgress' && tab && sender.tab && sender.tab.id === tab.id) {
+    $('#deepStatus').textContent = `Scrolling… ${msg.count} files so far (${msg.secs}s)`;
+  }
+});
+
 // ---------- Look deeper ----------
 $('#deep').onclick = async () => {
   const btn = $('#deep'); btn.disabled = true;

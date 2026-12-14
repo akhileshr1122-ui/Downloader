@@ -64,6 +64,7 @@ function describe(s) {
     case 'loopStart': return ['Start loop', +s.value ? s.value + ' times' : 'until none are left'];
     case 'loopEnd': return ['Repeat loop', 'go back to Start loop'];
     case 'back': return ['Go back', 'to the previous page'];
+    case 'scrollAll': return ['Scroll to the end', 'keep scrolling until nothing new loads'];
   }
   return [s.type, ''];
 }
@@ -226,6 +227,7 @@ $('#addType').onchange = async (e) => {
   if (v === 'downloadAll') { const k = await ask('Download everything on the page', 'Which kind? all, video, audio, image, document, archive, app', 'all'); if (k) step = { type: 'downloadAll', value: k.trim().toLowerCase() }; }
   if (v === 'loopStart') { const n = await ask('Start loop', 'How many times? Leave 0 to repeat until there is nothing left to tap.', '0'); if (n != null) step = { type: 'loopStart', value: +n || 0 }; }
   if (v === 'loopEnd') step = { type: 'loopEnd' };
+  if (v === 'scrollAll') step = { type: 'scrollAll' };
   if (v === 'back') step = { type: 'back' };
   if (v.startsWith('pick')) {
     const kind = v === 'pickType' ? 'TYPE' : 'CLICK';
@@ -448,6 +450,11 @@ async function runStep(s, row, ctx) {
       await chrome.runtime.sendMessage({ type: 'queue', items: batch, label: cur.name });
       ctx.downloads += list.length;
       log('downloading ' + list.length + ' files');
+      return;
+    }
+    case 'scrollAll': {
+      const r = await chrome.tabs.sendMessage(tab, { type: 'scrollAll' }).catch(() => null);
+      log('scrolled to the end · ' + (r ? r.items.length : 0) + ' files on the page');
       return;
     }
     case 'back':

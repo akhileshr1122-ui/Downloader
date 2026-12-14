@@ -208,10 +208,73 @@
     });
   }
 
+  // ---------- Infinite scroll: keep scrolling until nothing new loads ----------
+  var scrolling = null;
+  function scrollAll(onProgress) {
+    if (scrolling) return scrolling.promise;
+    var state = { stop: false };
+    var all = {}, order = [];
+    function grab() {
+      F.find(document, location.href, { links: true }).forEach(function (it) {
+        if (!all[it.url]) { all[it.url] = it; order.push(it.url); }
+      });
+    }
+    // The page may scroll inside a box instead of the window: use whichever is tallest.
+    function scroller() {
+      var best = document.scrollingElement, bestH = best.scrollHeight - innerHeight;
+      document.querySelectorAll('main, [class*=scroll], [class*=Scroll], [style*=overflow]').forEach(function (el) {
+        var cs = getComputedStyle(el);
+        if (/(auto|scroll)/.test(cs.overflowY) && el.scrollHeight - el.clientHeight > bestH) { best = el; bestH = el.scrollHeight - el.clientHeight; }
+      });
+      return best;
+    }
+    var promise = (async function () {
+      var sc = scroller(), lastH = 0, still = 0, t0 = Date.now();
+      var view = sc === document.scrollingElement ? innerHeight : sc.clientHeight;
+      while (!state.stop && Date.now() - t0 < 15 * 60000) {
+        grab();
+        sc.scrollTop += view * 0.9;
+        await new Promise(function (r) { setTimeout(r, 700); });
+        var h = sc.scrollHeight, atEnd = sc.scrollTop + view >= h - 5;
+        // At the bottom and nothing new for ~4 seconds: try a "Load more" button, else done.
+        if (atEnd && h === lastH) {
+          if (++still === 3) {
+            var more = Array.prototype.find.call(document.querySelectorAll('button, a, [role=button]'), function (b) {
+              return /^\s*(load|show|view|see)\s+more\b|^\s*more\s+(photos|images|results|items)/i.test(b.textContent || '') && b.offsetParent;
+            });
+            if (more) { more.click(); still = 0; }
+          }
+          if (still >= 6) break;
+        } else still = 0;
+        lastH = h;
+        if (onProgress) onProgress(order.length, Math.round((Date.now() - t0) / 1000));
+      }
+      grab();
+      scrolling = null;
+      return order.map(function (u) { return all[u]; });
+    })();
+    scrolling = { promise: promise, state: state };
+    return promise;
+  }
+
   chrome.runtime.onMessage.addListener(function (msg, sender, reply) {
     switch (msg && msg.type) {
+      case 'scrollAll':
+        toast('Scrolling to the end to load everything…');
+        scrollAll(function (n, secs) { send({ type: 'scrollProgress', count: n, secs: secs }); }).then(function (list) {
+          items = list;
+          toast('Loaded everything: ' + list.length + ' files');
+          showChip();
+          reply({ items: list, title: document.title, url: location.href });
+        });
+        return true;
+      case 'scrollStop':
+        if (scrolling) scrolling.state.stop = true;
+        reply({ ok: true });
+        return;
       case 'collect':
         items = F.find(document, location.href, { links: !!msg.links });
+        if (scrolling) { reply({ items: items, title: document.title, url: location.href, links: [], scrolling: true }); return; }
         reply({ items: items, title: document.title, url: location.href, links: msg.deep ? F.pageLinks(document, location.href, 25) : [] });
         return;
       case 'ping':

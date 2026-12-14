@@ -65,6 +65,25 @@
     } catch (e) {}
     return x;
   }
+  // Sites that keep each picture in several named sizes at the same address: every bigger size,
+  // biggest first (the first one the owner allows is used).
+  function sizeLadder(u) {
+    // SmugMug: …/i-ID/0/KEY/XL/name-XL.jpg → O (original), 5K, 4K, X5, X4, X3
+    var m = /^(https?:\/\/[^/]*smugmug\.com\/.*\/)(Ti|Th|S|M|L|XL|X2|X3|X4|X5|4K|5K|D)\/(.+?)(?:-\2)?(\.[a-z0-9]+)(\?.*)?$/i.exec(u);
+    if (m) {
+      return ['O', '5K', '4K', 'X5', 'X4', 'X3'].map(function (sz) {
+        return m[1] + sz + '/' + m[3] + (sz === 'O' ? '' : '-' + sz) + m[4];
+      });
+    }
+    // Zenfolio: …-4.jpg … -11.jpg (bigger number = bigger picture)
+    m = /^(https?:\/\/[^/]*(zenfolio|photoshelter)\.com\/.*-)(\d{1,2})(\.jpe?g)$/i.exec(u);
+    if (m) return ['11', '7', '6', '5'].filter(function (n) { return +n > +m[3]; }).map(function (n) { return m[1] + n + m[4]; });
+    // Flickr: …_q.jpg / _n.jpg / _z.jpg → _b (large) — bigger sizes use a different secret.
+    m = /^(https?:\/\/live\.staticflickr\.com\/.*?)(_[sqtmnwzc])?\.jpg$/i.exec(u);
+    if (m) return [m[1] + '_b.jpg'];
+    return [];
+  }
+
   // Biggest entry of a srcset ("a.jpg 300w, b.jpg 1200w" → b.jpg).
   function srcsetBest(ss) {
     var best = null, top = -1;
@@ -93,6 +112,7 @@
     var raw = [];
     sets.forEach(function (ss) { var b = srcsetBest(ss); if (b) raw.push(b); });
     raw.push(im.getAttribute('data-src'), im.getAttribute('data-original'), im.getAttribute('data-lazy-src'), im.getAttribute('src'));
+    raw.forEach(function (u) { if (u && !/^data:/i.test(u)) { var a = abs(u, base); if (a) sizeLadder(a).forEach(push); } });
     raw.forEach(function (u) { if (u && !/^data:/i.test(u)) { var a = abs(u, base); if (a) push(upgrade(a)); } });
     raw.forEach(function (u) { if (u && !/^data:/i.test(u)) push(u); });
     if (shown && !/^data:/i.test(shown)) { var s = abs(shown, base); var i = c.indexOf(s); if (i >= 0) c.splice(i, 1); push(s); }
@@ -229,5 +249,5 @@
     return out;
   }
 
-  root.HaloFinder = { find: find, pageLinks: pageLinks, nameFrom: nameFrom, kindOf: kindOf, ANY: ANY, upgrade: upgrade, imageCandidates: imageCandidates };
+  root.HaloFinder = { find: find, pageLinks: pageLinks, nameFrom: nameFrom, kindOf: kindOf, ANY: ANY, upgrade: upgrade, sizeLadder: sizeLadder, imageCandidates: imageCandidates };
 })(typeof self !== 'undefined' ? self : this);
